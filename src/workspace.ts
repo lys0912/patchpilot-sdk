@@ -1,0 +1,133 @@
+import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { git, runCommand, runCommandWithInput } from "./process.js";
+import { normalizePath } from "./glob.js";
+import type { DiffFile, DiffSnapshot } from "./types.js";
+
+export interface RepositorySnapshot {
+  root: string;
+  branch: string;
+  head: string;
+  files: string[];
+}
+
+export async function inspectRepository(cwd: string): Promise<RepositorySnapshot> {
+  const root = resolve(await git(cwd, "rev-parse", "--show-toplevel"));
+  const dirty = await git(root, "status", "--porcelain");
+  if (dirty) throw new Error("PatchPilot requires a clean Git working tree before starting a governed task.");
+  const branch = await git(root, "branch", "--show-current");
+  const head = await git(root, "rev-parse", "HEAD");
+  const files = (await git(root, "ls-files")).split(/\r?\n/).filter(Boolean).map(normalizePath);
+  return { root, branch, head, files };
+}
+
+export class IsolatedWorkspace {
+  readonly originalRoot: string;
+  readonly path: string;
+  readonly head: string;
+  #disposed = false;
+
+  private constructor(originalRoot: string, path: string, head: string) {
+    this.originalRoot = originalRoot;
+    this.path = path;
+    this.head = head;
+  }
+
+  static async create(repository: RepositorySnapshot, dataDirectory: string, taskId: string): Promise<IsolatedWorkspace> {
+    const path = resolve(dataDirectory, "worktrees", taskId);
+    await mkdir(dirname(path), { recursive: true });
+    await git(repository.root, "worktree", "add", "--detach", path, repository.head);
+    return new IsolatedWorkspace(repository.root, path, repository.head);
+  }
+
+  resolveInside(input: string): { absolute: string; relative: string } {
+    const withoutAt = input.startsWith("@") ? input.slice(1) : input;
+    const absolute = resolve(this.path, withoutAt);
+    const rel = normalizePath(relative(this.path, absolute));
+    if (isAbsolute(rel) || rel === ".." || rel.startsWith("../")) throw new Error(`Path escapes the governed workspace: ${input}`);
+    return { absolute, relative: rel };
+  }
+
+  async assertNoSymlinkEscape(absoluteTarget: string): Promise<void> {
+    const root = await realpath(this.path);
+    let probe = absoluteTarget;
+    while (!(await this.exists(probe))) {
+      const parent = dirname(probe);
+      if (parent === probe) throw new Error(`Cannot resolve a safe parent for ${absoluteTarget}.`);
+      probe = parent;
+    }
+    const resolvedProbe = await realpath(probe);
+    const rel = relative(root, resolvedProbe);
+    if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`)) {
+      throw new Error(`Symlink target escapes the governed workspace: ${absoluteTarget}`);
+    }
+  }
+
+  async exists(path: string): Promise<boolean> {
+    try { await stat(path); return true; } catch { return false; }
+  }
+
+  async snapshot(): Promise<DiffSnapshot> {
+    await git(this.path, "add", "-N", "--all");
+    const patchResult = await runCommand("git", ["diff", "--binary", "--no-ext-diff", this.head], this.path);
+    if (patchResult.exitCode !== 0) throw new Error(`git diff failed: ${patchResult.stderr}`);
+    const patch = patchResult.stdout;
+    const numstat = await git(this.path, "diff", "--numstat", "--no-renames", this.head);
+    const statusLines = (await git(this.path, "diff", "--name-status", "--no-renames", this.head)).split(/\r?\n/).filter(Boolean);
+    const statusByPath = new Map(statusLines.map((line) => {
+      const [status = "M", ...parts] = line.split("\t");
+      return [normalizePath(parts.at(-1) ?? ""), status[0]];
+    }));
+    const files: DiffFile[] = numstat.split(/\r?\n/).filter(Boolean).map((line) => {
+      const [added = "0", deleted = "0", path = ""] = line.split("\t");
+      const normalized = normalizePath(path);
+      const code = statusByPath.get(normalized);
+      return {
+        path: normalized,
+        additions: added === "-" ? 0 : Number(added),
+        deletions: deleted === "-" ? 0 : Number(deleted),
+        status: code === "A" ? "added" : code === "D" ? "deleted" : code === "R" ? "renamed" : "modified",
+      };
+    });
+    return {
+      patch,
+      files,
+      additions: files.reduce((sum, file) => sum + file.additions, 0),
+      deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+    };
+  }
+
+  async restoreFile(relativePath: string, existed: boolean, previous: string | Buffer): Promise<void> {
+    const target = this.resolveInside(relativePath).absolute;
+    if (existed) {
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, previous);
+    } else {
+      await rm(target, { force: true });
+    }
+  }
+
+  async read(relativePath: string): Promise<Buffer> {
+    return readFile(this.resolveInside(relativePath).absolute);
+  }
+
+  async apply(): Promise<DiffSnapshot> {
+    const currentHead = await git(this.originalRoot, "rev-parse", "HEAD");
+    if (currentHead !== this.head) throw new Error("The repository HEAD changed while the task was running; refusing to apply a stale patch.");
+    const dirty = await git(this.originalRoot, "status", "--porcelain");
+    if (dirty) throw new Error("The original working tree is no longer clean; refusing to overwrite local work.");
+    const snapshot = await this.snapshot();
+    if (!snapshot.patch) throw new Error("There is no patch to apply.");
+    const checked = await runCommandWithInput("git", ["apply", "--check", "--whitespace=nowarn", "-"], this.originalRoot, snapshot.patch);
+    if (checked.exitCode !== 0) throw new Error(`Patch no longer applies cleanly: ${checked.stderr}`);
+    const applied = await runCommandWithInput("git", ["apply", "--whitespace=nowarn", "-"], this.originalRoot, snapshot.patch);
+    if (applied.exitCode !== 0) throw new Error(`Failed to apply governed patch: ${applied.stderr}`);
+    return snapshot;
+  }
+
+  async dispose(): Promise<void> {
+    if (this.#disposed) return;
+    await git(this.originalRoot, "worktree", "remove", "--force", this.path);
+    this.#disposed = true;
+  }
+}

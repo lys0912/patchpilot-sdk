@@ -1,0 +1,58 @@
+import { matchesAny } from "./glob.js";
+import type { ChangeContract, DiffSnapshot, Finding } from "./types.js";
+
+export type PathDecision = { allowed: true } | { allowed: false; protected: boolean; reason: string };
+
+export function evaluatePath(path: string, contract: ChangeContract): PathDecision {
+  if (contract.approvedFiles.includes(path)) return { allowed: true };
+  if (matchesAny(path, contract.protectedFiles)) {
+    return { allowed: false, protected: true, reason: `${path} matches a protected-file rule.` };
+  }
+  if (!matchesAny(path, contract.allowedFiles)) {
+    return { allowed: false, protected: false, reason: `${path} is outside the confirmed change scope.` };
+  }
+  return { allowed: true };
+}
+
+export function budgetViolation(diff: DiffSnapshot, contract: ChangeContract): string | undefined {
+  if (diff.files.length > contract.budget.files) return `File budget exceeded (${diff.files.length}/${contract.budget.files}).`;
+  if (diff.additions > contract.budget.additions) return `Addition budget exceeded (${diff.additions}/${contract.budget.additions}).`;
+  if (diff.deletions > contract.budget.deletions) return `Deletion budget exceeded (${diff.deletions}/${contract.budget.deletions}).`;
+  return undefined;
+}
+
+export function deterministicFindings(diff: DiffSnapshot, contract: ChangeContract): Finding[] {
+  const findings: Finding[] = [];
+  if (diff.files.length === 0) findings.push(finding("intent.no-implementation", "blocker", "No implementation was produced", ["The governed diff is empty."], "Implement and verify the confirmed requirement."));
+  const budget = budgetViolation(diff, contract);
+  if (budget) findings.push(finding("scope.budget", "blocker", "Change budget exceeded", [budget], "Reduce the patch or explicitly revise the contract."));
+  for (const file of diff.files) {
+    const decision = evaluatePath(file.path, contract);
+    if (!decision.allowed) findings.push({ ...finding("scope.file", "blocker", "Changed file is outside policy", [decision.reason], "Remove the change or approve a contract update."), path: file.path });
+  }
+  if (diff.files.some((file) => /(^|\/)(package(-lock)?\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock)$/.test(file.path))) {
+    findings.push(finding("dependency.changed", "high", "Dependency metadata changed", ["A manifest or lockfile is part of the patch."], "Confirm the dependency change is required and review supply-chain impact."));
+  }
+  const added = diff.patch.split(/\r?\n/).filter((line) => line.startsWith("+") && !line.startsWith("+++"));
+  const defensive = added.filter((line) => /catch\s*\(|fallback|retry|silently|defaultValue|try\s*\{/i.test(line));
+  if (defensive.length >= 3) findings.push(finding("quality.defensive-code", "medium", "Possible defensive logic expansion", defensive.slice(0, 6), "Verify each fallback or catch branch is required by the stated behavior."));
+  const sourceChanged = diff.files.some((file) => /(^|\/)(src|lib|app)\//.test(file.path));
+  const testsChanged = diff.files.some((file) => /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\./.test(file.path));
+  if (sourceChanged && !testsChanged) findings.push(finding("verification.no-test-change", "medium", "Production code changed without test changes", ["Source files changed but no test file changed."], "Add focused coverage or document why existing tests are sufficient."));
+  const sourceAdditions = diff.files.filter((file) => /(^|\/)(src|lib|app)\//.test(file.path)).reduce((sum, file) => sum + file.additions, 0);
+  const testAdditions = diff.files.filter((file) => /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\./.test(file.path)).reduce((sum, file) => sum + file.additions, 0);
+  if (testAdditions > 40 && testAdditions > Math.max(1, sourceAdditions) * 3) {
+    findings.push(finding(
+      "quality.test-expansion",
+      "low",
+      "Test expansion is disproportionate to the implementation",
+      [`${testAdditions} test lines were added for ${sourceAdditions} source lines.`],
+      "Check for repeated fixtures or overlapping cases that can be expressed as a focused table-driven test.",
+    ));
+  }
+  return findings;
+}
+
+function finding(ruleId: string, severity: Finding["severity"], title: string, evidence: string[], recommendation: string): Finding {
+  return { id: crypto.randomUUID(), ruleId, severity, title, description: title, evidence, recommendation };
+}

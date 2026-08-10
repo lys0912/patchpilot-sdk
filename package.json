@@ -1,0 +1,47 @@
+{
+  "name": "@patchpilot/sdk",
+  "version": "0.1.0",
+  "description": "Headless governance SDK for controlled, explainable coding-agent changes",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./omp": {
+      "types": "./dist/omp.d.ts",
+      "import": "./dist/omp.js"
+    }
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "bun run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test tests/adapter-conformance.test.ts tests/glob.test.ts tests/quality-policy.test.ts tests/sdk.integration.test.ts --timeout 30000",
+    "check": "bun run typecheck && bun run test && bun run build",
+    "example:cli": "bun examples/node-cli.ts",
+    "e2e:omp": "bun scripts/omp-real-e2e.ts"
+  },
+  "dependencies": {
+    "arktype": "2.2.3"
+  },
+  "optionalDependencies": {
+    "@oh-my-pi/pi-coding-agent": "17.1.8"
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "17.1.8",
+    "@types/bun": "1.3.14",
+    "@types/node": "24.0.0",
+    "typescript": "5.9.3"
+  },
+  "overrides": {
+    "adm-zip": "0.6.0",
+    "handlebars": "4.7.8",
+    "sharp": "0.35.0"
+  },
+  "trustedDependencies": ["onnxruntime-node", "protobufjs"]
+}
