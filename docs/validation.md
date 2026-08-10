@@ -12,6 +12,12 @@ The SDK has three validation layers.
 - original-repository isolation before apply;
 - out-of-scope approval events;
 - immediate rollback on budget violation;
+- final-diff blocking when an adapter bypasses governed write tools;
+- path-traversal rejection before filesystem mutation;
+- dirty-repository rejection before task execution;
+- verification shell-operator rejection;
+- automatic worktree cleanup after adapter failure;
+- refusal to apply after concurrent user changes appear;
 - team write guards and post-diff inspectors;
 - disproportionate test-expansion detection;
 - passing verification evidence and CR narrative generation.
@@ -38,7 +44,7 @@ The test fails unless all of the following are true:
 - the reviewed patch applies cleanly to the original repository;
 - tests pass again after apply.
 
-The final local run used `deepseek/deepseek-v4-flash`, changed two files (`+17/-3`), captured two governed mutations, ran three passing behavior tests, generated a CR narrative, applied the patch, and passed the post-apply test. Its persisted active-tool evidence was:
+A release validation run using `deepseek/deepseek-v4-flash` changed only the intended source and test files, captured governed mutations for both files, passed focused behavior tests, generated a CR narrative, applied the patch, and passed the post-apply test. Exact line and test counts vary because the real model run is intentionally nondeterministic. Its persisted active-tool evidence was:
 
 - understand/review: `read`, `grep`, `glob`, `lsp`;
 - execute: the same read tools plus `pp_edit_file`, `pp_write_file`, `pp_delete_file`, `pp_run_verification`, and `pp_read_diff`;

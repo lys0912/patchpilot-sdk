@@ -33,7 +33,7 @@ export async function removeFixture(root: string): Promise<void> {
   await rm(root, { recursive: true, force: true });
 }
 
-type ExecuteBehavior = (tools: Map<string, AgentTool>) => Promise<void>;
+type ExecuteBehavior = (tools: Map<string, AgentTool>, input: AdapterSessionInput) => Promise<void>;
 
 export function createMockAdapter(executeBehavior?: ExecuteBehavior): AgentAdapter {
   return {
@@ -54,7 +54,7 @@ export function createMockAdapter(executeBehavior?: ExecuteBehavior): AgentAdapt
             invariants: ["Keep the function name and return shape"],
             likelyFiles: ["src/catalog.js", "tests/catalog.test.js"], repositorySignals: ["Existing filter function and node:test suite"], confidence: 0.96,
           });
-          if (input.mode === "execute") await executeBehavior?.(new Map(input.tools.map((tool) => [tool.name, tool])));
+          if (input.mode === "execute") await executeBehavior?.(new Map(input.tools.map((tool) => [tool.name, tool])), input);
           if (input.mode === "review") return JSON.stringify({
             summary: "The existing filter now applies the confirmed lower bound before retaining the original upper bound.",
             executionFlow: ["Caller supplies products, max, and optional min", "The filter keeps prices between min and max", "Focused tests cover the new lower bound"],

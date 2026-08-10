@@ -192,6 +192,13 @@ export class PatchPilotTask {
     } catch (error) {
       this.phase = "failed";
       this.#emit("task.failed", { error: String(error) });
+      if (this.#workspace) {
+        try {
+          await this.#workspace.dispose();
+        } catch (cleanupError) {
+          this.#emit("notice", { message: `Failed to remove the isolated worktree after task failure: ${String(cleanupError)}` });
+        }
+      }
       throw error;
     }
   }

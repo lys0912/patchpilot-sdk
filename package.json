@@ -18,10 +18,10 @@
   },
   "files": ["dist", "README.md", "LICENSE"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "bun node_modules/typescript/bin/tsc -p tsconfig.json",
     "prepack": "bun run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test tests/adapter-conformance.test.ts tests/glob.test.ts tests/quality-policy.test.ts tests/sdk.integration.test.ts --timeout 30000",
+    "typecheck": "bun node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
+    "test": "bun test tests/adapter-conformance.test.ts tests/glob.test.ts tests/quality-policy.test.ts tests/verification.test.ts tests/sdk.integration.test.ts --timeout 30000",
     "check": "bun run typecheck && bun run test && bun run build",
     "example:cli": "bun examples/node-cli.ts",
     "e2e:omp": "bun scripts/omp-real-e2e.ts"
