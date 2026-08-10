@@ -63,6 +63,7 @@ await task.confirmIntent({
       .map((item) => [item.id, item.recommended ?? item.options[0]]),
   ),
   allowedFiles: ["src/catalog/**", "tests/catalog/**"],
+  allowedSymbols: ["filterProducts", "CatalogQuery"],
   protectedFiles: ["package.json", "**/*lock*", ".env*"],
   budget: { files: 4, additions: 120, deletions: 60 },
   verificationCommands: ["npm test"],
@@ -80,6 +81,55 @@ console.log(result.review.markdown);
 if (result.review.readiness === "ready") await task.apply();
 else await task.discard();
 ```
+
+The reviewed task remains controllable until it is applied or discarded:
+
+```ts
+await task.followUp("Keep the existing exported function signature.");
+await task.minimize();                         // address open findings with a smaller patch
+await task.revertFile("src/catalog/query.ts");
+task.dismissFinding(findingId, "Approved by the API owner");
+await task.abort();
+```
+
+## Inspect existing changes and CI gates
+
+Inspection does not require an agent and does not require a clean repository:
+
+```ts
+const pilot = new PatchPilot();
+const result = await pilot.inspect({
+  cwd: "/path/to/repository",
+  requirement: "Add catalog price filtering",
+  base: "origin/main",
+  head: "HEAD",
+});
+
+if (result.review.readiness !== "ready") process.exitCode = 1;
+```
+
+The package also installs a Gate CLI:
+
+```bash
+patchpilot inspect --staged --format json --fail-on high
+patchpilot inspect --base origin/main --head HEAD --fail-on high
+patchpilot explain --base origin/main --head HEAD --format markdown
+```
+
+Working-tree inspection includes untracked files. Staged and ref-to-ref modes inspect exactly the selected Git inputs.
+
+## Durable tasks and audit records
+
+When `dataDirectory` is configured, every task state and event is persisted. A restarted host can recover the worktree, evidence, findings, and review, then create a new controlled agent session for follow-up work:
+
+```ts
+const pilot = new PatchPilot({ adapter, dataDirectory: "/var/lib/patchpilot" });
+const tasks = pilot.listTasks();
+const task = await pilot.loadTask(tasks[0].id);
+const audit = pilot.getAuditLog(task.id);
+```
+
+State is stored as versioned JSON and the audit trail as append-only JSONL, so hosts can archive or ingest it without a PatchPilot-specific database.
 
 `task.run()` is also an async generator when a host wants to render live events:
 
@@ -116,6 +166,8 @@ const pilot = new PatchPilot({
 });
 ```
 
+`registerWriteGuard()`, `registerInspector()`, and `registerTool()` can also add or remove extensions dynamically. Custom tools receive a governed context for reads, edits, writes, deletes, Diff snapshots, and allowlisted verification; host extension code is trusted, while every context mutation still passes PatchPilot policy and audit recording.
+
 Use this for AppSec, privacy, dependency, infrastructure, architecture, or business-specific gates.
 
 ## Adapter truthfulness
@@ -134,21 +186,25 @@ See [Adapter contract](docs/adapter-contract.md), [security model](docs/security
 
 ## Current scope
 
-Included in `0.1.0`:
+Included in `0.2.0`:
 
 - public SDK lifecycle and async event protocol;
 - OMP/Pi in-process adapter with an exact tool allowlist;
 - read-only intent analysis with deterministic fallback;
 - isolated Git worktrees and clean-repository safety checks;
 - file scope, protected path, change budget, and approval handling;
+- pre-commit AST symbol scope with symbol-expansion approvals;
 - governed edit/write/delete/diff/verification tools;
-- custom team write guards and post-diff inspectors;
-- deterministic over-change signals;
-- independent evidence-based CR narrative;
+- custom governed tools, team write guards, and post-diff inspectors;
+- TypeScript/JavaScript AST analysis for symbol renames, exported API changes, unused abstractions, branch growth, defensive code, attribution, dependencies, and formatting noise;
+- follow-up, abort, minimize, file revert, and finding resolution APIs;
+- working-tree, staged, and ref-to-ref static inspection plus a Gate CLI;
+- restart-safe local task state and append-only audit events;
+- independent evidence-based CR narrative with before/after behavior, execution/data flow, design choices, risks, unverified behavior, review focus, questions, and oral brief;
 - apply/discard with stale-HEAD and dirty-tree protection;
 - adapter conformance, integration, and real OMP E2E tests.
 
-Not included yet: a Codex or Claude Code adapter, an OS sandbox, remote task persistence, or a mandatory UI.
+Not included: a Codex or Claude Code adapter, an OS sandbox, network egress control, or a mandatory UI. Local durable persistence is included; multi-tenant remote storage remains a host integration concern.
 
 ## Development
 

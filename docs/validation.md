@@ -19,6 +19,12 @@ The SDK has three validation layers.
 - automatic worktree cleanup after adapter failure;
 - refusal to apply after concurrent user changes appear;
 - team write guards and post-diff inspectors;
+- symbol-scope rejection before a write is accepted;
+- custom tools using the governed mutation context;
+- follow-up turns, finding resolution, and single-file revert;
+- restart recovery and append-only audit parsing;
+- working-tree, untracked-file, and staged static inspection;
+- AST metrics and rich CR report fields;
 - disproportionate test-expansion detection;
 - passing verification evidence and CR narrative generation.
 

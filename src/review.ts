@@ -1,5 +1,5 @@
+import { analyzeChanges } from "./analysis.js";
 import type { AgentAdapter, ChangeContract, DiffSnapshot, Finding, PatchInspector, ReviewReport, VerificationEvidence } from "./types.js";
-import { deterministicFindings } from "./policy.js";
 
 function extractJson(text: string): Record<string, unknown> {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
@@ -12,19 +12,20 @@ function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
-function calculateReadiness(findings: Finding[], verification: VerificationEvidence[]) {
-  const failed = verification.some((item) => item.exitCode !== 0);
-  const blocker = findings.some((item) => item.severity === "blocker");
-  const high = findings.some((item) => item.severity === "high");
-  const deductions = findings.reduce((sum, item) => sum + ({ blocker: 40, high: 20, medium: 8, low: 3, info: 0 }[item.severity]), 0) + (failed ? 35 : 0);
-  return {
-    readiness: blocker || failed ? "blocked" as const : high || findings.some((item) => item.severity === "medium") ? "needs-attention" as const : "ready" as const,
-    score: Math.max(0, 100 - deductions),
-  };
+export function recalculateReview(report: ReviewReport): ReviewReport {
+  const open = report.findings.filter((item) => (item.status ?? "open") === "open");
+  const failed = report.verification.some((item) => item.exitCode !== 0);
+  const blocker = open.some((item) => item.severity === "blocker");
+  const high = open.some((item) => item.severity === "high");
+  const medium = open.some((item) => item.severity === "medium");
+  const deductions = open.reduce((sum, item) => sum + ({ blocker: 40, high: 20, medium: 8, low: 3, info: 0 }[item.severity]), 0) + (failed ? 35 : 0);
+  report.readiness = blocker || failed ? "blocked" : high || medium ? "needs-attention" : "ready";
+  report.score = Math.max(0, 100 - deductions);
+  return report;
 }
 
 export async function createReview(input: {
-  adapter: AgentAdapter;
+  adapter?: AgentAdapter;
   cwd: string;
   requirement: string;
   contract: ChangeContract;
@@ -32,87 +33,124 @@ export async function createReview(input: {
   changes: Map<string, string>;
   verification: VerificationEvidence[];
   inspectors: PatchInspector[];
+  readBefore(path: string): Promise<string>;
+  readAfter(path: string): Promise<string>;
+  requireGovernedEvidence?: boolean;
   emit(type: string, data: Record<string, unknown>, raw?: unknown): void;
 }): Promise<ReviewReport> {
-  const findings = deterministicFindings(input.diff, input.contract);
+  const analysis = await analyzeChanges({
+    diff: input.diff,
+    contract: input.contract,
+    changes: input.changes,
+    verification: input.verification,
+    readBefore: input.readBefore,
+    readAfter: input.readAfter,
+    ...(input.requireGovernedEvidence === undefined ? {} : { requireGovernedEvidence: input.requireGovernedEvidence }),
+  });
+  const findings = [...analysis.findings];
   for (const inspector of input.inspectors) {
     const produced = await inspector.inspect({ requirement: input.requirement, contract: input.contract, diff: input.diff, verification: input.verification });
-    findings.push(...produced.map((item) => ({ ...item, ruleId: item.ruleId || inspector.id })));
+    findings.push(...produced.map((item) => ({
+      ...item,
+      ruleId: item.ruleId || inspector.id,
+      category: item.category ?? "custom" as const,
+      confidence: item.confidence ?? 1,
+      status: item.status ?? "open" as const,
+    })));
   }
-  const unattributed = input.diff.files.filter((file) => !input.changes.has(file.path));
-  if (unattributed.length) {
-    findings.push({
-      id: crypto.randomUUID(), ruleId: "governance.unattributed-write", severity: "blocker",
-      title: "A file change bypassed governed write tools",
-      description: "The final diff contains files with no PatchPilot write evidence.",
-      evidence: unattributed.map((file) => file.path),
-      recommendation: "Reject the patch and fix the adapter tool allowlist before rerunning the agent.",
-    });
-  }
-  for (const evidence of input.verification.filter((item) => item.exitCode !== 0)) {
-    findings.push({
-      id: crypto.randomUUID(), ruleId: "verification.failed", severity: "blocker",
-      title: "Verification failed", description: `${evidence.command} exited with ${evidence.exitCode}.`,
-      evidence: [evidence.output.slice(-2_000)], recommendation: "Fix the implementation and rerun the failing verification.",
-    });
-  }
+
   let narrative: Record<string, unknown> = {};
-  const session = await input.adapter.createSession({
-    cwd: input.cwd,
-    mode: "review",
-    tools: [],
-    readTools: ["read", "grep", "glob", "find", "ls", "lsp"],
-    systemPrompt: [
-      "You are an independent code-change reviewer. You did not implement this patch.",
-      "Use the repository and actual diff as evidence. Explain behavior and data flow, not a file-by-file paraphrase.",
-      "Do not invent tests or claims. Identify unverified behavior and likely unnecessary complexity.",
-      "Return only JSON: summary, executionFlow (string[]), unchanged (string[]), reviewerQuestions (string[]), oralBrief.",
-    ].join("\n"),
-    onEvent: (event) => input.emit(event.type, event.data, event.raw),
-  });
-  try {
-    const output = await session.run([
-      `Requirement: ${input.requirement}`,
-      `Contract: ${JSON.stringify(input.contract)}`,
-      `Verification: ${JSON.stringify(input.verification)}`,
-      `Diff:\n${input.diff.patch.slice(-60_000)}`,
-    ].join("\n\n"));
-    narrative = extractJson(output);
-  } catch (error) {
-    input.emit("notice", { message: `Independent narrative review fell back to deterministic evidence: ${String(error)}` });
-  } finally {
-    await session.dispose();
+  if (input.adapter) {
+    let session: Awaited<ReturnType<AgentAdapter["createSession"]>> | undefined;
+    try {
+      session = await input.adapter.createSession({
+        cwd: input.cwd,
+        mode: "review",
+        tools: [],
+        readTools: ["read", "grep", "glob", "find", "ls", "lsp"],
+        systemPrompt: [
+          "You are an independent code-change reviewer. You did not implement this patch.",
+          "Use the repository, contract, actual diff, policy findings, and verification as evidence.",
+          "Explain observable behavior, execution flow, and data flow. Never invent verification.",
+          "Return only JSON with: summary, behaviorBefore, behaviorAfter, executionFlow, dataFlow, unchanged, designChoices, risks, reviewFocus, reviewerQuestions, oralBrief, unverified.",
+        ].join("\n"),
+        onEvent: (event) => input.emit(event.type, event.data, event.raw),
+      });
+      const output = await session.run([
+        `Requirement: ${input.requirement}`,
+        `Contract: ${JSON.stringify(input.contract)}`,
+        `Verification: ${JSON.stringify(input.verification)}`,
+        `Policy findings: ${JSON.stringify(findings)}`,
+        `Diff:\n${input.diff.patch.slice(-80_000)}`,
+      ].join("\n\n"));
+      narrative = extractJson(output);
+    } catch (error) {
+      input.emit("notice", { message: `Independent narrative review fell back to deterministic evidence: ${String(error)}` });
+    } finally {
+      await session?.dispose();
+    }
   }
-  const status = calculateReadiness(findings, input.verification);
-  const changedFiles = input.diff.files.map((file) => ({ path: file.path, reason: input.changes.get(file.path) ?? "Changed by the coding agent for the confirmed requirement." }));
+
+  const changedFiles = input.diff.files.map((file) => ({
+    path: file.path,
+    reason: input.changes.get(file.path) ?? "Changed for the inspected requirement; no governed write reason was supplied.",
+  }));
   const summary = typeof narrative.summary === "string"
     ? narrative.summary
     : `${input.diff.files.length} files changed (+${input.diff.additions}/-${input.diff.deletions}) for: ${input.requirement}`;
-  const executionFlow = strings(narrative.executionFlow).length
-    ? strings(narrative.executionFlow)
-    : changedFiles.map((file) => `${file.path}: ${file.reason}`);
+  const executionFlow = strings(narrative.executionFlow).length ? strings(narrative.executionFlow) : changedFiles.map((file) => `${file.path}: ${file.reason}`);
+  const dataFlow = strings(narrative.dataFlow);
   const unchanged = strings(narrative.unchanged).length ? strings(narrative.unchanged) : input.contract.mustNotChange;
-  const reviewerQuestions = strings(narrative.reviewerQuestions);
-  const oralBrief = typeof narrative.oralBrief === "string" ? narrative.oralBrief : summary;
+  const risks = strings(narrative.risks).length ? strings(narrative.risks) : findings.filter((item) => (item.status ?? "open") === "open").map((item) => item.title);
+  const unverified = strings(narrative.unverified).length
+    ? strings(narrative.unverified)
+    : input.verification.length ? [] : ["No verification command evidence was provided."];
   const report: ReviewReport = {
-    ...status, summary, executionFlow, changedFiles, unchanged, findings,
-    verification: input.verification, reviewerQuestions, oralBrief, markdown: "",
+    readiness: "ready",
+    score: 100,
+    summary,
+    behaviorBefore: typeof narrative.behaviorBefore === "string" ? narrative.behaviorBefore : "The repository behavior before this patch is represented by the base revision.",
+    behaviorAfter: typeof narrative.behaviorAfter === "string" ? narrative.behaviorAfter : summary,
+    executionFlow,
+    dataFlow,
+    changedFiles,
+    unchanged,
+    designChoices: strings(narrative.designChoices),
+    risks,
+    reviewFocus: strings(narrative.reviewFocus).length ? strings(narrative.reviewFocus) : findings.map((item) => item.recommendation),
+    unverified,
+    findings,
+    verification: input.verification,
+    reviewerQuestions: strings(narrative.reviewerQuestions),
+    oralBrief: typeof narrative.oralBrief === "string" ? narrative.oralBrief : summary,
+    metrics: analysis.metrics,
+    generatedAt: new Date().toISOString(),
+    markdown: "",
   };
-  report.markdown = renderMarkdown(report, input.requirement, input.diff);
+  recalculateReview(report);
+  report.markdown = renderReviewMarkdown(report, input.requirement, input.diff);
   return report;
 }
 
-function renderMarkdown(report: ReviewReport, requirement: string, diff: DiffSnapshot): string {
-  const lines = [
+export function renderReviewMarkdown(report: ReviewReport, requirement: string, diff: DiffSnapshot): string {
+  const activeFindings = report.findings.filter((item) => (item.status ?? "open") === "open");
+  const section = (title: string, items: string[], empty: string) => [`## ${title}`, "", ...(items.length ? items.map((item) => `- ${item}`) : [`- ${empty}`]), ""];
+  return [
     "# PatchPilot Change Report", "", "## Requirement", "", requirement, "",
     "## Readiness", "", `**${report.readiness} · ${report.score}/100**`, "", report.summary, "",
-    "## Execution flow", "", ...report.executionFlow.map((item) => `- ${item}`), "",
+    "## Behavior before / after", "", `- **Before:** ${report.behaviorBefore}`, `- **After:** ${report.behaviorAfter}`, "",
+    ...section("Execution flow", report.executionFlow, "No execution flow was inferred."),
+    ...section("Data flow", report.dataFlow, "No distinct data-flow step was inferred."),
     "## Changed files", "", ...report.changedFiles.map((item) => `- \`${item.path}\` — ${item.reason}`), "",
-    "## Confirmed unchanged", "", ...(report.unchanged.length ? report.unchanged.map((item) => `- ${item}`) : ["- No explicit invariants were recorded."]), "",
-    "## Findings", "", ...(report.findings.length ? report.findings.map((item) => `- **${item.severity} · ${item.ruleId}** — ${item.title}: ${item.recommendation}`) : ["- No policy findings."]), "",
+    ...section("Confirmed unchanged", report.unchanged, "No explicit invariants were recorded."),
+    ...section("Design choices", report.designChoices, "No separate design choice was recorded."),
+    ...section("Risks", report.risks, "No risk was identified."),
+    "## Findings", "", ...(activeFindings.length ? activeFindings.map((item) => `- **${item.severity} · ${item.ruleId}** — ${item.title}: ${item.recommendation}`) : ["- No open policy findings."]), "",
     "## Verification", "", ...(report.verification.length ? report.verification.map((item) => `- ${item.exitCode === 0 ? "PASS" : "FAIL"} \`${item.command}\` (${item.durationMs}ms)`) : ["- No verification evidence."]), "",
+    ...section("Unverified", report.unverified, "Nothing remains explicitly unverified."),
+    ...section("Review focus", report.reviewFocus, "No special review focus."),
+    ...section("Suggested reviewer questions", report.reviewerQuestions, "No additional reviewer question."),
     "## Diff size", "", `${diff.files.length} files, +${diff.additions}/-${diff.deletions}`, "",
     "## CR oral brief", "", report.oralBrief, "",
-  ];
-  return lines.join("\n");
+  ].join("\n");
 }

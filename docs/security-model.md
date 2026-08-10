@@ -1,13 +1,13 @@
 # Security model
 
-PatchPilot 0.1 is a code-change governance boundary, not a complete operating-system sandbox.
+PatchPilot is a code-change governance boundary, not a complete operating-system sandbox.
 
 ## Enforced by the OMP adapter
 
 - coding sessions do not receive OMP's built-in edit, write, shell, eval, or delegation tools;
 - host write tools canonicalize paths and reject workspace escapes;
 - protected paths and confirmed file scope are checked before mutation;
-- scope expansion becomes an approval request;
+- file and AST symbol scope expansion becomes an approval request;
 - change-budget violations roll back the latest write;
 - agent-selected verification commands are rejected unless the exact command is in the confirmed contract;
 - verification processes are started without a shell;
@@ -20,7 +20,7 @@ PatchPilot 0.1 is a code-change governance boundary, not a complete operating-sy
 - run untrusted repositories in an OS/container sandbox: approved test scripts are repository code and may execute arbitrary behavior;
 - protect model credentials and redact sensitive event data before persistence;
 - decide which repositories and verification commands are trusted;
-- provide durable audit storage if required;
+- archive or replicate the included local JSON/JSONL audit storage when remote durability is required;
 - implement authorization around approvals and `apply()`;
 - add read isolation if agents must not see every tracked file. The current OMP read tools can inspect the governed worktree.
 
@@ -32,4 +32,4 @@ PatchPilot 0.1 is a code-change governance boundary, not a complete operating-sy
 - multi-tenant isolation;
 - guaranteed semantic correctness of model-generated code.
 
-Team `writeGuards` and `inspectors` add domain policy, but they do not replace process isolation.
+Team `writeGuards`, `inspectors`, and custom tool implementations are trusted host code. Custom tools should mutate only through the supplied governed context; in-process JavaScript extensions cannot be sandboxed from deliberately importing filesystem APIs. These extensions do not replace process isolation.

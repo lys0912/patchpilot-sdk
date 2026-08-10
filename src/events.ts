@@ -7,6 +7,10 @@ export class EventStream implements AsyncIterable<PatchPilotEvent> {
   #closed = false;
   #listeners = new Set<(event: PatchPilotEvent) => void>();
 
+  constructor(initial: PatchPilotEvent[] = []) {
+    this.history.push(...initial);
+  }
+
   publish(event: PatchPilotEvent): void {
     if (this.#closed) return;
     this.history.push(event);

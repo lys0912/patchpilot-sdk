@@ -72,7 +72,11 @@ const forbiddenTools = audit
 if (forbiddenTools.length) throw new Error(`OMP activated a forbidden mutation tool: ${[...new Set(forbiddenTools)].join(", ")}`);
 if (!result.verification.some((item) => item.exitCode === 0)) throw new Error("No passing verification evidence was captured.");
 if (!result.review.executionFlow.length || !result.review.oralBrief) throw new Error("The independent CR narrative is incomplete.");
+for (const finding of result.review.findings.filter((item) => (item.status ?? "open") === "open" && item.ruleId === "api.signature")) {
+  task.dismissFinding(finding.id, "The E2E requirement explicitly adds an optional filter parameter to this API.");
+}
 if (result.review.readiness === "blocked") throw new Error(`Governed review blocked the patch:\n${result.review.markdown}`);
+if (result.review.readiness !== "ready") throw new Error(`Governed review still needs attention:\n${result.review.markdown}`);
 
 await task.apply();
 const appliedTest = await runCommand(process.execPath, ["test"], repository);

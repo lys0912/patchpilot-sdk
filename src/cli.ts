@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+import { PatchPilot } from "./patchpilot.js";
+import type { FindingSeverity } from "./types.js";
+
+const args = process.argv.slice(2);
+const command = args[0] && !args[0].startsWith("-") ? args.shift()! : "inspect";
+
+if (command === "--help" || command === "help") {
+  usage();
+  process.exit(0);
+}
+
+if (command !== "inspect" && command !== "explain") {
+  console.error(`Unknown PatchPilot command: ${command}`);
+  usage();
+  process.exit(2);
+}
+
+try {
+  const options = parseArgs(args);
+  const result = await new PatchPilot().inspect({
+    cwd: options.cwd ?? process.cwd(),
+    ...(options.requirement ? { requirement: options.requirement } : {}),
+    ...(options.base ? { base: options.base } : {}),
+    ...(options.head ? { head: options.head } : {}),
+    ...(options.staged ? { staged: true } : {}),
+  });
+  if (options.format === "json") console.log(JSON.stringify(result, null, 2));
+  else console.log(result.review.markdown);
+  if (options.failOn && hasSeverity(result.review.findings, options.failOn)) process.exitCode = 1;
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 2;
+}
+
+interface CliOptions {
+  cwd?: string;
+  requirement?: string;
+  base?: string;
+  head?: string;
+  staged: boolean;
+  format: "text" | "json" | "markdown";
+  failOn?: FindingSeverity;
+}
+
+function parseArgs(values: string[]): CliOptions {
+  const parsed: CliOptions = { staged: false, format: "text" };
+  for (let index = 0; index < values.length; index += 1) {
+    const value = values[index]!;
+    if (value === "--staged") { parsed.staged = true; continue; }
+    if (value === "--help") { usage(); process.exit(0); }
+    const next = values[index + 1];
+    if (!next) throw new Error(`Missing value after ${value}`);
+    index += 1;
+    if (value === "--cwd") parsed.cwd = next;
+    else if (value === "--requirement") parsed.requirement = next;
+    else if (value === "--base") parsed.base = next;
+    else if (value === "--head") parsed.head = next;
+    else if (value === "--format") {
+      if (!["text", "json", "markdown"].includes(next)) throw new Error(`Unsupported format: ${next}`);
+      parsed.format = next as "text" | "json" | "markdown";
+    } else if (value === "--fail-on") {
+      if (!["blocker", "high", "medium", "low", "info"].includes(next)) throw new Error(`Unsupported severity: ${next}`);
+      parsed.failOn = next as FindingSeverity;
+    } else throw new Error(`Unknown option: ${value}`);
+  }
+  return parsed;
+}
+
+function hasSeverity(findings: Array<{ severity: FindingSeverity; status?: string }>, threshold: FindingSeverity): boolean {
+  const rank: Record<FindingSeverity, number> = { blocker: 4, high: 3, medium: 2, low: 1, info: 0 };
+  return findings.some((item) => (item.status ?? "open") === "open" && rank[item.severity] >= rank[threshold]);
+}
+
+function usage(): void {
+  console.log(`PatchPilot Gate
+
+Usage:
+  patchpilot inspect [--cwd PATH] [--staged | --base REF --head REF]
+                     [--requirement TEXT] [--format text|json] [--fail-on SEVERITY]
+  patchpilot explain [same options] [--format markdown|json]
+`);
+}
