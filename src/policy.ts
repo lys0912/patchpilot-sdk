@@ -30,8 +30,9 @@ export function deterministicFindings(diff: DiffSnapshot, contract: ChangeContra
     const decision = evaluatePath(file.path, contract);
     if (!decision.allowed) findings.push({ ...finding("scope.file", "blocker", "Changed file is outside policy", [decision.reason], "Remove the change or approve a contract update."), path: file.path });
   }
-  if (diff.files.some((file) => /(^|\/)(package(-lock)?\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock)$/.test(file.path))) {
-    findings.push(finding("dependency.changed", "high", "Dependency metadata changed", ["A manifest or lockfile is part of the patch."], "Confirm the dependency change is required and review supply-chain impact."));
+  const dependencyEvidence = dependencyChangeEvidence(diff);
+  if (dependencyEvidence) {
+    findings.push(finding("dependency.changed", "high", "Dependency graph changed", [dependencyEvidence], "Confirm the dependency change is required and review supply-chain impact."));
   }
   const added = diff.patch.split(/\r?\n/).filter((line) => line.startsWith("+") && !line.startsWith("+++"));
   const defensive = added.filter((line) => /catch\s*\(|fallback|retry|silently|defaultValue|try\s*\{/i.test(line));
@@ -51,6 +52,23 @@ export function deterministicFindings(diff: DiffSnapshot, contract: ChangeContra
     ));
   }
   return findings;
+}
+
+function dependencyChangeEvidence(diff: DiffSnapshot): string | undefined {
+  const lockfile = diff.files.find((file) => /(^|\/)(package-lock\.json|bun\.lockb?|pnpm-lock\.yaml|yarn\.lock)$/.test(file.path));
+  if (lockfile) return `Lockfile ${lockfile.path} changed.`;
+  if (!diff.files.some((file) => /(^|\/)package\.json$/.test(file.path))) return undefined;
+  let packageManifest = false;
+  for (const line of diff.patch.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      packageManifest = / b\/(?:.+\/)?package\.json(?:\s|$)/.test(line);
+      continue;
+    }
+    if (packageManifest && /^[+-](?![+-])\s*"(?:dependencies|devDependencies|peerDependencies|optionalDependencies|overrides|resolutions|trustedDependencies)"\s*:/.test(line)) {
+      return "A package manifest dependency section changed.";
+    }
+  }
+  return undefined;
 }
 
 function finding(ruleId: string, severity: Finding["severity"], title: string, evidence: string[], recommendation: string): Finding {

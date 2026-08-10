@@ -141,6 +141,42 @@ export interface VerificationEvidence {
   output: string;
   durationMs: number;
   createdAt: string;
+  isolation: VerificationIsolationEvidence;
+}
+
+export interface VerificationIsolationEvidence {
+  sandboxed: boolean;
+  provider: string;
+  network: "none" | "restricted" | "host" | "unknown";
+  detail: string;
+  image?: string;
+}
+
+export interface SandboxStatus {
+  available: boolean;
+  provider: string;
+  detail: string;
+  image?: string;
+}
+
+export interface SandboxCommandInput {
+  cwd: string;
+  executable: string;
+  args: string[];
+  signal?: AbortSignal;
+}
+
+export interface SandboxCommandResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  isolation: VerificationIsolationEvidence;
+}
+
+export interface VerificationSandbox {
+  readonly id: string;
+  detect(): Promise<SandboxStatus>;
+  run(input: SandboxCommandInput): Promise<SandboxCommandResult>;
 }
 
 export type FindingSeverity = "blocker" | "high" | "medium" | "low" | "info";
@@ -280,6 +316,10 @@ export interface PatchPilotOptions {
   writeGuards?: WriteGuard[];
   inspectors?: PatchInspector[];
   tools?: CustomToolDefinition[];
+  /** Runs repository verification in an OS/container isolation backend. */
+  verificationSandbox?: VerificationSandbox;
+  /** Fail closed instead of executing verification on the host when isolation is unavailable. */
+  requireVerificationSandbox?: boolean;
   onEvent?: (event: PatchPilotEvent) => void;
 }
 

@@ -4,4 +4,8 @@ export { inspectAdapter, validateAdapterManifest } from "./adapter-conformance.j
 export { analyzeChanges, changedSymbols, symbolMatches } from "./analysis.js";
 export { inspectChanges } from "./inspect.js";
 export { renderReviewMarkdown } from "./review.js";
+export { DockerVerificationSandbox } from "./sandbox.js";
+export { runVerification } from "./verification.js";
+export type { DockerVerificationSandboxOptions, SandboxCommandRunner } from "./sandbox.js";
+export type { VerificationRunOptions } from "./verification.js";
 export type * from "./types.js";

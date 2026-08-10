@@ -5,7 +5,7 @@ import { changedSymbols, symbolMatches } from "./analysis.js";
 import { budgetViolation, evaluatePath } from "./policy.js";
 import { runVerification } from "./verification.js";
 import type { IsolatedWorkspace } from "./workspace.js";
-import type { AgentTool, ApprovalDecision, ApprovalRequest, ChangeContract, CustomToolContext, CustomToolDefinition, DiffSnapshot, VerificationEvidence, WriteGuard } from "./types.js";
+import type { AgentTool, ApprovalDecision, ApprovalRequest, ChangeContract, CustomToolContext, CustomToolDefinition, DiffSnapshot, VerificationEvidence, VerificationSandbox, WriteGuard } from "./types.js";
 
 export interface ToolRuntime {
   workspace: IsolatedWorkspace;
@@ -13,6 +13,8 @@ export interface ToolRuntime {
   changes: Map<string, string>;
   verification: VerificationEvidence[];
   writeGuards: WriteGuard[];
+  verificationSandbox?: VerificationSandbox;
+  requireVerificationSandbox: boolean;
   emit(type: string, data: Record<string, unknown>): void;
   requestApproval(request: ApprovalRequest): Promise<ApprovalDecision>;
 }
@@ -177,7 +179,11 @@ export function createGovernedTools(runtime: ToolRuntime, extensions: CustomTool
         return result(`PatchPilot denied command: ${params.command}`, { blocked: true }, true);
       }
       runtime.emit("verification.started", { command: params.command, reason: params.reason });
-      const evidence = await runVerification(runtime.workspace.path, params.command, params.reason, signal);
+      const evidence = await runVerification(runtime.workspace.path, params.command, params.reason, {
+        ...(signal ? { signal } : {}),
+        ...(runtime.verificationSandbox ? { sandbox: runtime.verificationSandbox } : {}),
+        requireSandbox: runtime.requireVerificationSandbox,
+      });
       const existing = runtime.verification.findIndex((item) => item.command === evidence.command);
       if (existing >= 0) runtime.verification.splice(existing, 1, evidence); else runtime.verification.push(evidence);
       runtime.emit("verification.completed", { evidence });
@@ -224,7 +230,11 @@ export function createGovernedTools(runtime: ToolRuntime, extensions: CustomTool
     async runVerification(command, reason, signal) {
       if (!runtime.contract.verificationCommands.includes(command)) throw new Error(`Command is not in the contract allowlist: ${command}`);
       runtime.emit("verification.started", { command, reason });
-      const evidence = await runVerification(runtime.workspace.path, command, reason, signal);
+      const evidence = await runVerification(runtime.workspace.path, command, reason, {
+        ...(signal ? { signal } : {}),
+        ...(runtime.verificationSandbox ? { sandbox: runtime.verificationSandbox } : {}),
+        requireSandbox: runtime.requireVerificationSandbox,
+      });
       const existing = runtime.verification.findIndex((item) => item.command === evidence.command);
       if (existing >= 0) runtime.verification.splice(existing, 1, evidence); else runtime.verification.push(evidence);
       runtime.emit("verification.completed", { evidence });
