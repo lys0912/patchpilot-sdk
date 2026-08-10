@@ -16,6 +16,10 @@ The SDK has three validation layers.
 - path-traversal rejection before filesystem mutation;
 - dirty-repository rejection before task execution;
 - verification shell-operator rejection;
+- Docker sandbox argument hardening, read-only host input, anonymous execution storage, environment allowlisting, and immutable-image policy;
+- fail-closed verification with no host retry when isolation is required or container startup fails;
+- automatic task verification routing through the configured isolation provider;
+- truthful host-fallback isolation evidence when fallback is explicitly allowed;
 - automatic worktree cleanup after adapter failure;
 - refusal to apply after concurrent user changes appear;
 - team write guards and post-diff inspectors;
@@ -57,3 +61,9 @@ A release validation run using `deepseek/deepseek-v4-flash` changed only the int
 - no built-in `edit`, `write`, `bash`, `eval`, `task`, or `hub` call.
 
 The quality analyzer also identifies when test growth is disproportionate to the production change instead of treating all passing-test volume as automatically ideal.
+
+## Companion Skill validation
+
+The repository Skill at `.agents/skills/patchpilot-governed-change` is scaffolded and validated with the official Codex `skill-creator` workflow. Its deterministic contract validator is tested with both a valid narrow contract and an invalid contract containing a catch-all scope, pre-filled approvals, invalid budgets, missing invariants, and shell operators. The invalid case must exit with status 2.
+
+The local development machine used for this release does not have Docker or WSL installed, so the Docker command construction and fail-closed behavior are covered with an injected runner rather than a live daemon. A release runner with Docker should additionally execute `patchpilot sandbox-check` and a real containerized fixture before publication.

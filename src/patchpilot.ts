@@ -355,6 +355,8 @@ export class PatchPilotTask {
       changes: this.#changes,
       verification: this.#verification,
       writeGuards: this.#pilot.writeGuards(),
+      ...(this.#pilot.options.verificationSandbox ? { verificationSandbox: this.#pilot.options.verificationSandbox } : {}),
+      requireVerificationSandbox: this.#pilot.options.requireVerificationSandbox === true,
       emit: (type: string, data: Record<string, unknown>) => this.emit(type, data),
       requestApproval: (request: ApprovalRequest) => this.#requestApproval(request, options),
     };
@@ -381,7 +383,10 @@ export class PatchPilotTask {
       for (const command of this.contract.verificationCommands) {
         if (this.#verification.some((item) => item.command === command)) continue;
         this.emit("verification.started", { command, reason: "Automatic post-agent verification" });
-        const evidence = await runVerification(this.#workspace.path, command, "Automatic post-agent verification");
+        const evidence = await runVerification(this.#workspace.path, command, "Automatic post-agent verification", {
+          ...(this.#pilot.options.verificationSandbox ? { sandbox: this.#pilot.options.verificationSandbox } : {}),
+          requireSandbox: this.#pilot.options.requireVerificationSandbox === true,
+        });
         this.#verification.push(evidence);
         this.emit("verification.completed", { evidence });
       }
