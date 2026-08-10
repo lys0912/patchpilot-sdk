@@ -57,8 +57,13 @@ export function createMockAdapter(executeBehavior?: ExecuteBehavior): AgentAdapt
           if (input.mode === "execute") await executeBehavior?.(new Map(input.tools.map((tool) => [tool.name, tool])), input);
           if (input.mode === "review") return JSON.stringify({
             summary: "The existing filter now applies the confirmed lower bound before retaining the original upper bound.",
+            behaviorBefore: "The filter only enforced the maximum price.",
+            behaviorAfter: "The filter enforces an optional minimum and the existing maximum price.",
             executionFlow: ["Caller supplies products, max, and optional min", "The filter keeps prices between min and max", "Focused tests cover the new lower bound"],
+            dataFlow: ["min and max flow into the existing Array.filter predicate"],
             unchanged: ["Product objects and output order are unchanged"], reviewerQuestions: ["Should min greater than max intentionally return an empty list?"],
+            designChoices: ["Extended the existing predicate instead of adding a new abstraction"],
+            risks: [], reviewFocus: ["Confirm the public function signature change"], unverified: [],
             oralBrief: "I extended the existing predicate with an optional lower bound and added one focused test; no unrelated APIs changed.",
           });
           return "done";

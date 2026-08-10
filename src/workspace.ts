@@ -40,6 +40,12 @@ export class IsolatedWorkspace {
     return new IsolatedWorkspace(repository.root, path, repository.head);
   }
 
+  static async attach(originalRoot: string, path: string, head: string): Promise<IsolatedWorkspace> {
+    const [rootStat, worktreeStat] = await Promise.all([stat(originalRoot), stat(path)]);
+    if (!rootStat.isDirectory() || !worktreeStat.isDirectory()) throw new Error("Persisted PatchPilot workspace is unavailable.");
+    return new IsolatedWorkspace(resolve(originalRoot), resolve(path), head);
+  }
+
   resolveInside(input: string): { absolute: string; relative: string } {
     const withoutAt = input.startsWith("@") ? input.slice(1) : input;
     const absolute = resolve(this.path, withoutAt);
@@ -111,6 +117,28 @@ export class IsolatedWorkspace {
     return readFile(this.resolveInside(relativePath).absolute);
   }
 
+  async readText(relativePath: string): Promise<string> {
+    return readFile(this.resolveInside(relativePath).absolute, "utf8").catch(() => "");
+  }
+
+  async readBaseText(relativePath: string): Promise<string> {
+    const result = await runCommand("git", ["show", `${this.head}:${normalizePath(relativePath)}`], this.path);
+    return result.exitCode === 0 ? result.stdout : "";
+  }
+
+  async restoreToBase(relativePath: string): Promise<DiffSnapshot> {
+    const target = this.resolveInside(relativePath);
+    await this.assertNoSymlinkEscape(target.absolute);
+    const existsInBase = (await runCommand("git", ["cat-file", "-e", `${this.head}:${target.relative}`], this.path)).exitCode === 0;
+    if (existsInBase) {
+      const restored = await runCommand("git", ["restore", "--source", this.head, "--", target.relative], this.path);
+      if (restored.exitCode !== 0) throw new Error(`Failed to restore ${target.relative}: ${restored.stderr}`);
+    } else {
+      await rm(target.absolute, { recursive: true, force: true });
+    }
+    return this.snapshot();
+  }
+
   async apply(): Promise<DiffSnapshot> {
     const currentHead = await git(this.originalRoot, "rev-parse", "HEAD");
     if (currentHead !== this.head) throw new Error("The repository HEAD changed while the task was running; refusing to apply a stale patch.");
@@ -127,7 +155,8 @@ export class IsolatedWorkspace {
 
   async dispose(): Promise<void> {
     if (this.#disposed) return;
-    await git(this.originalRoot, "worktree", "remove", "--force", this.path);
+    const result = await runCommand("git", ["worktree", "remove", "--force", this.path], this.originalRoot);
+    if (result.exitCode !== 0 && await this.exists(this.path)) throw new Error(`Failed to remove isolated worktree: ${result.stderr}`);
     this.#disposed = true;
   }
 }

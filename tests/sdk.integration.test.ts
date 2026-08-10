@@ -35,8 +35,13 @@ describe("headless governed task", () => {
     const result = await task.runToCompletion();
     expect(result.diff.files.map((file) => file.path)).toEqual(["src/catalog.js", "tests/catalog.test.js"]);
     expect(result.verification[0]?.exitCode).toBe(0);
-    expect(result.review.readiness).toBe("ready");
+    expect(result.review.readiness).toBe("needs-attention");
     expect(result.review.executionFlow.length).toBeGreaterThan(1);
+    expect(result.review.dataFlow.length).toBeGreaterThan(0);
+    const apiFinding = result.review.findings.find((item) => item.ruleId === "api.signature");
+    expect(apiFinding).toBeDefined();
+    task.dismissFinding(apiFinding!.id, "The confirmed requirement intentionally extends this public function.");
+    expect(result.review.readiness).toBe("ready");
     expect(await readFile(join(root, "src", "catalog.js"), "utf8")).not.toContain("min = 0");
     await task.apply();
     expect(await readFile(join(root, "src", "catalog.js"), "utf8")).toContain("min = 0");
@@ -159,6 +164,8 @@ describe("headless governed task", () => {
     await task.understand();
     await task.confirmIntent({ verificationCommands: [] });
     const result = await task.runToCompletion({ autoVerify: false });
+    const apiFinding = result.review.findings.find((item) => item.ruleId === "api.signature");
+    if (apiFinding) task.dismissFinding(apiFinding.id, "Expected API extension for this fixture.");
     expect(result.review.readiness).toBe("ready");
     await writeFile(join(root, "README.md"), "user changed this while the agent ran\n", "utf8");
     await expect(task.apply()).rejects.toThrow("no longer clean");

@@ -107,12 +107,16 @@ export interface IntentContract {
 export interface ChangeContract {
   requirement: string;
   allowedFiles: string[];
+  /** Optional symbol patterns. Empty means every symbol in an allowed file. */
+  allowedSymbols: string[];
   protectedFiles: string[];
   mustNotChange: string[];
   budget: ChangeBudget;
   verificationCommands: string[];
   /** Exact paths approved after the original contract was confirmed. */
   approvedFiles: string[];
+  /** Exact symbol names approved after the original contract was confirmed. */
+  approvedSymbols: string[];
 }
 
 export interface DiffFile {
@@ -149,26 +153,51 @@ export interface Finding {
   description: string;
   evidence: string[];
   recommendation: string;
+  category?: "scope" | "rename" | "api" | "defensive" | "abstraction" | "complexity" | "dependency" | "attribution" | "formatting" | "verification" | "custom";
+  confidence?: number;
   path?: string;
+  line?: number;
+  status?: "open" | "dismissed" | "fixed";
+  resolution?: { reason: string; resolvedAt: string };
+}
+
+export interface AnalysisMetrics {
+  files: number;
+  additions: number;
+  deletions: number;
+  changedSymbols: number;
+  renamedSymbols: number;
+  newBranches: number;
+  newAbstractions: number;
+  attributedFiles: number;
 }
 
 export interface ReviewReport {
   readiness: "ready" | "needs-attention" | "blocked";
   score: number;
   summary: string;
+  behaviorBefore: string;
+  behaviorAfter: string;
   executionFlow: string[];
+  dataFlow: string[];
   changedFiles: Array<{ path: string; reason: string }>;
   unchanged: string[];
+  designChoices: string[];
+  risks: string[];
+  reviewFocus: string[];
+  unverified: string[];
   findings: Finding[];
   verification: VerificationEvidence[];
   reviewerQuestions: string[];
   oralBrief: string;
+  metrics: AnalysisMetrics;
+  generatedAt: string;
   markdown: string;
 }
 
 export interface ApprovalRequest {
   id: string;
-  kind: "scope" | "protected-file" | "custom-policy";
+  kind: "scope" | "symbol" | "protected-file" | "custom-policy";
   target: string;
   reason: string;
   policyReason: string;
@@ -185,16 +214,22 @@ export type PatchPilotEventType =
   | "task.started"
   | "task.completed"
   | "task.failed"
+  | "task.aborted"
+  | "task.resumed"
   | "intent.ready"
   | "intent.confirmed"
   | "change.proposed"
   | "change.applied"
+  | "change.reverted"
   | "policy.blocked"
   | "approval.requested"
   | "approval.resolved"
   | "verification.started"
   | "verification.completed"
   | "review.completed"
+  | "finding.dismissed"
+  | "finding.fixed"
+  | "inspection.completed"
   | "patch.applied"
   | "patch.discarded";
 
@@ -215,13 +250,14 @@ export interface RunResult {
 }
 
 export interface CreateTaskInput {
-  cwd: string;
+  cwd?: string;
   requirement: string;
 }
 
 export interface ConfirmIntentOptions {
   answers?: Record<string, string>;
   allowedFiles?: string[];
+  allowedSymbols?: string[];
   protectedFiles?: string[];
   mustNotChange?: string[];
   budget?: Partial<ChangeBudget>;
@@ -235,13 +271,35 @@ export interface RunOptions {
 }
 
 export interface PatchPilotOptions {
-  adapter: AgentAdapter;
+  adapter?: AgentAdapter;
+  /** Default workspace used by startTask/createTask when cwd is omitted. */
+  workspace?: string;
   dataDirectory?: string;
   defaultProtectedFiles?: string[];
   defaultBudget?: Partial<ChangeBudget>;
   writeGuards?: WriteGuard[];
   inspectors?: PatchInspector[];
+  tools?: CustomToolDefinition[];
   onEvent?: (event: PatchPilotEvent) => void;
+}
+
+export interface CustomToolContext {
+  readFile(path: string): Promise<string>;
+  editFile(path: string, oldText: string, newText: string, reason: string): Promise<DiffSnapshot>;
+  writeFile(path: string, content: string, reason: string): Promise<DiffSnapshot>;
+  deleteFile(path: string, reason: string): Promise<DiffSnapshot>;
+  snapshot(): Promise<DiffSnapshot>;
+  runVerification(command: string, reason: string, signal?: AbortSignal): Promise<VerificationEvidence>;
+}
+
+/** Host extensions are trusted code. Mutations stay governed when performed through this context. */
+export interface CustomToolDefinition<T = unknown> {
+  name: string;
+  label: string;
+  description: string;
+  parameters: unknown;
+  strict?: boolean;
+  execute(toolCallId: string, params: T, context: CustomToolContext, signal?: AbortSignal): Promise<ToolResult>;
 }
 
 export interface WriteGuardContext {
@@ -269,4 +327,29 @@ export interface InspectionContext {
 export interface PatchInspector {
   id: string;
   inspect(context: InspectionContext): Finding[] | Promise<Finding[]>;
+}
+
+export interface InspectInput {
+  cwd: string;
+  requirement?: string;
+  contract?: Partial<Omit<ChangeContract, "requirement">>;
+  base?: string;
+  head?: string;
+  staged?: boolean;
+  verification?: VerificationEvidence[];
+  changeReasons?: Record<string, string>;
+}
+
+export interface InspectionResult {
+  diff: DiffSnapshot;
+  review: ReviewReport;
+}
+
+export interface PersistedTaskSummary {
+  id: string;
+  requirement: string;
+  phase: string;
+  repositoryRoot: string;
+  createdAt: string;
+  updatedAt: string;
 }

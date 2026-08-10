@@ -1,10 +1,11 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { type } from "arktype";
+import { changedSymbols, symbolMatches } from "./analysis.js";
 import { budgetViolation, evaluatePath } from "./policy.js";
 import { runVerification } from "./verification.js";
 import type { IsolatedWorkspace } from "./workspace.js";
-import type { AgentTool, ApprovalDecision, ApprovalRequest, ChangeContract, VerificationEvidence, WriteGuard } from "./types.js";
+import type { AgentTool, ApprovalDecision, ApprovalRequest, ChangeContract, CustomToolContext, CustomToolDefinition, DiffSnapshot, VerificationEvidence, WriteGuard } from "./types.js";
 
 export interface ToolRuntime {
   workspace: IsolatedWorkspace;
@@ -74,6 +75,23 @@ async function mutate(runtime: ToolRuntime, path: string, reason: string, operat
   const previous = existed ? await readFile(target.absolute) : Buffer.alloc(0);
   try {
     await operation();
+    const current = await readFile(target.absolute, "utf8").catch(() => "");
+    const previousText = existed ? previous.toString("utf8") : "";
+    const allowedSymbols = [...runtime.contract.allowedSymbols, ...runtime.contract.approvedSymbols];
+    if (allowedSymbols.length) {
+      for (const symbol of changedSymbols(previousText, current, target.relative)) {
+        if (allowedSymbols.some((pattern) => symbolMatches(symbol.name, pattern))) continue;
+        const request: ApprovalRequest = {
+          id: crypto.randomUUID(), kind: "symbol", target: `${target.relative}#${symbol.name}`,
+          reason, policyReason: `${symbol.kind} ${symbol.name} is outside the confirmed symbol scope.`, createdAt: new Date().toISOString(),
+        };
+        runtime.emit("approval.requested", { request, symbol });
+        const approval = await runtime.requestApproval(request);
+        runtime.emit("approval.resolved", { request, decision: approval });
+        if (!approval.approved) throw new Error(`Symbol change denied: ${symbol.name}`);
+        if (!runtime.contract.approvedSymbols.includes(symbol.name)) runtime.contract.approvedSymbols.push(symbol.name);
+      }
+    }
     const diff = await runtime.workspace.snapshot();
     const violation = budgetViolation(diff, runtime.contract);
     if (violation) throw new Error(violation);
@@ -87,7 +105,7 @@ async function mutate(runtime: ToolRuntime, path: string, reason: string, operat
   }
 }
 
-export function createGovernedTools(runtime: ToolRuntime): AgentTool[] {
+export function createGovernedTools(runtime: ToolRuntime, extensions: CustomToolDefinition[] = []): AgentTool[] {
   const edit: AgentTool<{ path: string; old_text: string; new_text: string; reason: string }> = {
     name: "pp_edit_file",
     label: "Edit governed file",
@@ -180,5 +198,54 @@ export function createGovernedTools(runtime: ToolRuntime): AgentTool[] {
       return result(snapshot.patch.slice(-40_000), { diff: snapshot });
     },
   };
-  return [edit, write, remove, verify, diff];
+  const context: CustomToolContext = {
+    async readFile(path) {
+      const target = runtime.workspace.resolveInside(path);
+      await runtime.workspace.assertNoSymlinkEscape(target.absolute);
+      return readFile(target.absolute, "utf8");
+    },
+    editFile: (path, oldText, newText, reason) => mutate(runtime, path, reason, async () => {
+      const target = runtime.workspace.resolveInside(path);
+      const current = await readFile(target.absolute, "utf8");
+      const first = current.indexOf(oldText);
+      if (first < 0 || first !== current.lastIndexOf(oldText)) throw new Error(`Custom-tool edit is missing or ambiguous in ${target.relative}.`);
+      await writeFile(target.absolute, current.slice(0, first) + newText + current.slice(first + oldText.length), "utf8");
+    }),
+    writeFile: (path, content, reason) => mutate(runtime, path, reason, async () => {
+      const target = runtime.workspace.resolveInside(path);
+      await mkdir(dirname(target.absolute), { recursive: true });
+      await writeFile(target.absolute, content, "utf8");
+    }),
+    deleteFile: (path, reason) => mutate(runtime, path, reason, async () => {
+      const target = runtime.workspace.resolveInside(path);
+      await rm(target.absolute, { force: false });
+    }),
+    snapshot: () => runtime.workspace.snapshot(),
+    async runVerification(command, reason, signal) {
+      if (!runtime.contract.verificationCommands.includes(command)) throw new Error(`Command is not in the contract allowlist: ${command}`);
+      runtime.emit("verification.started", { command, reason });
+      const evidence = await runVerification(runtime.workspace.path, command, reason, signal);
+      const existing = runtime.verification.findIndex((item) => item.command === evidence.command);
+      if (existing >= 0) runtime.verification.splice(existing, 1, evidence); else runtime.verification.push(evidence);
+      runtime.emit("verification.completed", { evidence });
+      return evidence;
+    },
+  };
+  const reserved = new Set([edit.name, write.name, remove.name, verify.name, diff.name]);
+  const custom = extensions.map((extension): AgentTool => {
+    if (reserved.has(extension.name)) throw new Error(`Custom tool name collides with a PatchPilot tool: ${extension.name}`);
+    reserved.add(extension.name);
+    return {
+      name: extension.name,
+      label: extension.label,
+      description: extension.description,
+      parameters: extension.parameters,
+      ...(extension.strict === undefined ? {} : { strict: extension.strict }),
+      async execute(toolCallId, params, _onUpdate, _adapterContext, signal) {
+        try { return await extension.execute(toolCallId, params, context, signal); }
+        catch (error) { return result(String(error), { blocked: true }, true); }
+      },
+    };
+  });
+  return [edit, write, remove, verify, diff, ...custom];
 }
