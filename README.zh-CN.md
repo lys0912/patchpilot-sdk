@@ -1,17 +1,14 @@
 # PatchPilot CLI
 
-PatchPilot 是一个与 Agent 无关的代码变更治理 CLI。Codex、Claude Code、Aider、团队脚本或人工修改都可以使用，不要求目标 Agent 接入 PatchPilot SDK。
+PatchPilot 可以在不接入 Agent SDK 的情况下，为 Codex、Claude Code、Aider 或其他编程 Agent 增加代码变更治理边界。
 
-CLI 是主要产品；TypeScript SDK 保留为底层策略、分析和深度适配引擎。
+普通用户的主流程只有一条命令：
 
-```text
-需求与最小变更合同
-  → 隔离 Git Worktree
-  → 任意 Agent 或人工修改
-  → 精确验证证据
-  → 策略与 Review Gate
-  → 应用审核过的补丁，或直接丢弃
+```bash
+patchpilot work "为订单接口增加分页"
 ```
+
+PatchPilot 会自动判断仓库是干净状态还是已经开发到一半，生成并注入变更契约，在隔离 Git Worktree 中运行 Agent，验证精确补丁，执行策略与 Review Gate，并且只应用通过审核的补丁。
 
 ## 安装
 
@@ -20,114 +17,134 @@ npm install --global @patchpilot/sdk
 patchpilot --version
 ```
 
-也可以固定为项目开发依赖，通过 `npx patchpilot` 调用。
+也可以作为项目开发依赖安装，并通过 `npx patchpilot` 使用。
 
-## 包装任意 CLI Agent
+## 开始一个新任务
+
+在 Git 仓库中执行：
+
+```bash
+patchpilot work "增加可选的最低价格筛选"
+```
+
+默认使用 Codex。PatchPilot 会把完整契约直接放进 Codex 的提示词，并以 `workspace-write` 模式启动。Agent 退出异常、验证失败、范围越界、预算超限或 Gate 未通过时，原仓库不会被修改，结果会保留在隔离会话中。
+
+`work` 默认在全部通过后应用精确审核补丁。如果希望先人工确认：
+
+```bash
+patchpilot work "增加可选的最低价格筛选" --review-only
+patchpilot diff
+patchpilot apply
+```
+
+## 开发到一半再接入
+
+仍然使用同一条命令，不需要手动提交 WIP，也不需要自己操作 stash：
+
+```bash
+patchpilot work "继续完成订单分页功能"
+```
+
+检测到已跟踪、已暂存或未跟踪的修改后，PatchPilot 会：
+
+1. 建立带名称的恢复 stash；
+2. 清理原仓库；
+3. 在隔离 Worktree 中恢复已有 WIP；
+4. 告诉 Agent 保留并继续当前成果；
+5. 对完整最终补丁执行验证和 Gate；
+6. 保留恢复 stash，避免成果丢失。
+
+如果不接受隔离会话中的结果：
+
+```bash
+patchpilot discard
+```
+
+对于中途接管的会话，`discard` 会恢复用户原来的 WIP，只丢弃 Agent 后续产生的修改。
+
+## 其他 Agent 与历史会话
+
+```bash
+patchpilot work "修复结算竞态" --agent claude
+patchpilot work "修复结算竞态" --agent aider
+patchpilot work "继续上一个任务" --resume <codex-exec-session-id>
+patchpilot work "继续上一个任务" --resume last
+```
+
+Codex 的 `--resume` 面向已经保存的非交互 `codex exec` 会话，不能迁移一个当前正在运行的桌面对话。
+
+自定义 Agent：
+
+```bash
+patchpilot work "修复结算竞态" -- my-agent --project checkout
+```
+
+自定义进程可以通过 `PATCHPILOT_CONTRACT`、`PATCHPILOT_BRIEFING`、`PATCHPILOT_BRIEFING_FILE`、`PATCHPILOT_SESSION_ID` 和 `PATCHPILOT_WORKSPACE` 获得上下文。
+
+如果是当前正在处理任务的 Agent 主动调用 PatchPilot，不应递归启动另一个自己：
+
+```bash
+patchpilot work "修复结算竞态" --agent none --format json
+```
+
+当前 Agent 只在返回的 `data.session.workspacePath` 中修改，然后从原仓库执行 `patchpilot gate` 和 `patchpilot apply`。项目附带的 `$patchpilot-governed-change` Skill 已经固化这套流程。
+
+## 收紧自动推导的契约
+
+干净仓库会根据常见代码目录推导范围；开发中仓库会根据当前修改区域推导。安全要求更高时可以显式限定：
+
+```bash
+patchpilot work "增加最低价格筛选" \
+  --allow "src/catalog/**" \
+  --allow "tests/catalog/**" \
+  --symbol filterProducts \
+  --invariant "保持商品顺序" \
+  --verify "bun test tests/catalog.test.ts" \
+  --verify "bun run typecheck" \
+  --budget-files 4 \
+  --budget-additions 120 \
+  --budget-deletions 40
+```
+
+PatchPilot 会自动发现项目验证脚本。如果项目没有脚本，会使用 `git diff --check` 作为最低限度的结构检查；团队项目仍应在 `.patchpilot.json` 中配置真正的测试与类型检查。
+
+## 团队策略与 CI
+
+团队只需初始化一次并提交配置：
 
 ```bash
 patchpilot init
 git add .patchpilot.json .gitignore
 git commit -m "Configure PatchPilot"
-
-patchpilot contract create \
-  --requirement "增加可选最低价格筛选" \
-  --allow "src/catalog/**" \
-  --allow "tests/catalog/**" \
-  --invariant "保持商品顺序" \
-  --verify "bun test tests/catalog.test.ts" \
-  --verify "bun run typecheck"
-
-patchpilot run -- codex exec "按照已确认合同实现需求"
-# 或 patchpilot run -- claude "按照已确认合同实现需求"
-
-patchpilot status
-patchpilot diff --stat
-patchpilot gate
-patchpilot apply
-# 不接受则执行 patchpilot discard
 ```
 
-Agent 的修改只存在于隔离 Worktree。Agent 返回非零、验证失败、越界修改或 Review 超过阈值时，补丁保持隔离，不能应用到原仓库。
-
-## 无法被包装的桌面 Agent
-
-```bash
-patchpilot begin
-```
-
-让 Agent 只修改命令返回的工作区，然后执行：
-
-```bash
-patchpilot verify
-patchpilot gate
-patchpilot apply
-```
-
-仓库附带 `$patchpilot-governed-change` Skill，能够指导 Codex 完成这套流程。Skill 是行为规范，不是强制安全边界，因此团队仍应在 CI 中再次运行 Gate。
-
-## CI
+本地 Skill 和 Agent 行为可以被绕过，因此还应在 CI 中使用提交到仓库的契约：
 
 ```bash
 patchpilot ci \
   --contract .patchpilot-contract.json \
   --base origin/main \
   --head HEAD \
-  --fail-on high \
   --format json
 ```
 
-把它配置为分支必需检查。本地 Git Hook 可以提升体验，但可以被绕过，不能替代 CI。
+将该任务设置为分支合并的必需检查。
 
-## 真实治理边界
+## 安全边界
 
-| 模式 | 能力 |
-| --- | --- |
-| 静态 Gate | 检查已有 Diff，在提交或合并前阻断。 |
-| CLI 会话 | 修改留在隔离 Worktree，只有审核过的精确补丁可以 Apply。 |
-| CLI Wrapper | 在 Worktree 内启动任意命令行 Agent，失败产物保持隔离。 |
-| 受控 SDK Adapter | 对真正支持工具控制的 Agent，在每次写入前检查文件、保护路径、符号和预算。 |
+PatchPilot 能治理保护路径、文件与符号范围、修改预算、验证证据、Gate、审批、精确补丁应用和审计事件。通用 Agent Wrapper 仍然是宿主进程；除非额外使用操作系统或容器沙箱，否则 Agent 仍拥有当前用户的宿主权限。
 
-通用 Wrapper 是宿主进程，不是恶意代码沙箱。它能防止未审核补丁进入原仓库，但 Agent 仍继承当前用户的宿主权限。运行不可信 Agent 时，还需要独立操作系统或容器隔离。
+Docker 验证可以隔离测试与构建命令，提供宿主只读输入、临时执行空间、默认断网、只读根目录、能力移除、资源限制和失败关闭策略。
 
-## 系统级验证隔离
+完整资料：[CLI 参考](docs/cli.md)、[安全模型](docs/security-model.md)、[系统隔离](docs/system-isolation.md)、[验证说明](docs/validation.md)。
 
-测试和构建会执行仓库代码。Docker Provider 支持：宿主输入只读挂载、匿名执行卷、默认断网、只读根目录、移除 Linux capabilities、禁止提权、资源限制、环境变量白名单和镜像摘要策略。
+## 高级流程与 SDK
 
-```bash
-patchpilot sandbox-check
-patchpilot verify --require-sandbox
-patchpilot gate --require-sandbox
-```
-
-要求沙箱时，如果 Docker 或镜像不可用，PatchPilot 会失败闭锁，不会回退宿主执行。
-
-## 审批与审计
-
-非 blocker Review Finding 可以由负责人给出明确原因后审批：
-
-```bash
-patchpilot approve --rule api.signature --reason "API 负责人已确认"
-patchpilot gate
-```
-
-Blocker 不能审批绕过。补丁发生任何变化都会使旧 Gate 与验证证据失效。CLI 会话、Agent 结果、验证、Gate、审批、Apply 和 Discard 都写入追加式 JSONL 审计记录。
-
-完整资料：
-
-- [CLI 参考](docs/cli.md)
-- [安全模型](docs/security-model.md)
-- [系统隔离](docs/system-isolation.md)
-- [Adapter 协议](docs/adapter-contract.md)
-- [验证说明](docs/validation.md)
-
-## 开发
+`contract`、`begin`、`run`、`verify`、`gate`、`apply`、`discard` 仍可用于高级编排；`inspect` 和 `explain` 可审核现有 Diff。需要写入前工具控制的宿主仍可使用 TypeScript SDK 与受控 OMP Adapter。
 
 ```bash
 bun install
 bun run check
-bun run e2e:omp
 ```
-
-## 许可证
 
 MIT

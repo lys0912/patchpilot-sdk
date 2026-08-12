@@ -38,6 +38,11 @@ PatchPilot has deterministic CLI/SDK tests, black-box CLI validation, an optiona
 - exact reviewed-patch application and stale-patch rejection;
 - stateless CI's explicit-contract requirement and stable JSON/exit-code behavior;
 - symlink-safe working-tree inspection that does not follow an untracked link outside the repository.
+- one-command clean-repository work with complete contract prompt injection;
+- automatic adoption of tracked/staged/untracked WIP through a retained recovery stash;
+- exact WIP restoration when an adopted session is discarded;
+- Codex exec continuation argument construction and review-only retention;
+- runtime bootstrapping through Git's local exclude without creating tracked configuration.
 
 ## Build checks
 
@@ -45,7 +50,7 @@ PatchPilot has deterministic CLI/SDK tests, black-box CLI validation, an optiona
 
 ## Real CLI end to end
 
-`bun run e2e:cli` builds the published entry point and invokes `dist/cli.js` as an external process. It creates a clean temporary repository and exercises `init`, contract creation and validation, a wrapped external process, verification, Gate, exact-patch apply, and historical status. It checks the JSON protocol, process exit codes, original-repository result, durable terminal session, and unexpected changes before removing the fixture.
+`bun run e2e:cli` builds the published entry point and invokes `dist/cli.js` as an external process. It creates a clean temporary repository and exercises one-command `work`, automatic contract creation, a wrapped external process, verification, Gate, exact-patch apply, and historical status. It checks the JSON protocol, process exit codes, original-repository result, durable terminal session, and unexpected changes before removing the fixture.
 
 This test is deterministic and does not require an Agent account or network access.
 

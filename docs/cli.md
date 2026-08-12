@@ -2,6 +2,42 @@
 
 PatchPilot CLI uses `.patchpilot.json` for committed team defaults and `.patchpilot/` for ignored runtime state, contracts, worktrees, session JSON, and append-only JSONL audit events.
 
+## Primary workflow
+
+### `patchpilot work "REQUIREMENT"`
+
+This is the default user-facing command. It combines repository-state detection, contract construction, worktree creation, Agent briefing, Agent execution, verification, Gate, and exact-patch application.
+
+Examples:
+
+```bash
+patchpilot work "Add order pagination"
+patchpilot work "Continue the current implementation" --review-only
+patchpilot work "Fix checkout" --agent claude
+patchpilot work "Continue the saved task" --resume <codex-exec-session-id>
+patchpilot work "Fix checkout" -- custom-agent --flag value
+```
+
+Agent profiles are `codex` (default), `claude`, `aider`, and `none`. `none` creates the governed workspace and briefing without launching a child Agent, which is the correct mode for an Agent or IDE already handling the task.
+
+For named profiles, PatchPilot injects the complete JSON contract into the Agent prompt. Custom commands receive the briefing and paths through `PATCHPILOT_BRIEFING`, `PATCHPILOT_BRIEFING_FILE`, `PATCHPILOT_CONTRACT`, `PATCHPILOT_SESSION_ID`, and `PATCHPILOT_WORKSPACE`.
+
+`work` applies a passing patch by default. `--review-only` retains it for `diff`, `apply`, or `discard`.
+
+### Automatic scope and verification
+
+For a clean repository, PatchPilot infers non-catch-all scopes from conventional roots such as `src`, `tests`, `app`, `packages`, `lib`, `cmd`, and `internal`. For a dirty repository, it starts from the currently changed areas. Explicit repeated `--allow` values override inference.
+
+Verification uses repeated `--verify` values, then configured commands, then detected package scripts. When none exist, it falls back to `git diff --check` as a minimal structural check; this is not a substitute for project tests.
+
+### In-progress adoption
+
+When `work` detects tracked, staged, or untracked changes, it creates a named recovery stash including untracked files, creates a clean detached worktree, and applies the stash there with staged state preserved. The stash OID is recorded in session state and output.
+
+The stash is retained after successful apply. If `discard` is used before apply, PatchPilot first restores the original WIP to the clean original repository and then removes the worktree. If setup fails before activation, PatchPilot attempts the same restoration automatically.
+
+Do not mutate or pop the recorded recovery stash while its session is active.
+
 ## Lifecycle commands
 
 ### `patchpilot init`
@@ -45,7 +81,7 @@ Requires a passing Gate. It refuses changed patch content, a changed original HE
 
 ### `patchpilot discard`
 
-Removes the isolated worktree and preserves the terminal audit record. The original repository is not modified.
+Removes the isolated worktree and preserves the terminal audit record. For an adopted session, it restores the user's pre-PatchPilot WIP and discards only subsequent Agent changes.
 
 ## Inspection and CI
 
@@ -77,6 +113,8 @@ Only non-blocker review findings can be approved. Approving a rule invalidates t
 - `--require-sandbox`
 - `--require-image-digest`
 - `--allow-image-pull`
+
+`work` additionally accepts `--agent`, `--resume`, `--review-only`, repeated contract controls (`--allow`, `--symbol`, `--protect`, `--invariant`, `--verify`), and budget overrides.
 
 ## Machine-readable output
 

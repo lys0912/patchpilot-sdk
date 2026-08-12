@@ -1,91 +1,67 @@
 ---
 name: patchpilot-governed-change
-description: Govern an implementation or review with the PatchPilot CLI. Use for minimal or safety-critical code changes, explicit file/symbol/budget constraints, protected paths, isolated verification, evidence-bound quality gates, or an auditable apply decision across Codex, Claude Code, Aider, and other coding agents.
+description: Implement, continue, or review a code change through PatchPilot's low-friction CLI governance. Use when Codex should protect in-progress work, infer or enforce file/symbol/budget scope, work in an isolated Git worktree, bind verification to the exact patch, pass an auditable Gate, or safely apply/discard changes.
 ---
 
 # PatchPilot Governed Change
 
-Use PatchPilot as an agent-independent control plane: define a narrow contract, work in a disposable Git worktree, verify the exact patch, pass the Gate, and only then apply it to the original repository.
+Use the simple path by default. PatchPilot automatically handles clean repositories and existing uncommitted work, creates a recovery stash when adopting work, infers a contract, prepares an isolated worktree, and retains the exact reviewed patch.
 
-PatchPilot constrains the repository change lifecycle. The CLI wrapper does not sandbox the wrapped agent process from the host operating system. Docker isolation applies to verification commands when configured and required.
+PatchPilot isolates repository changes. It does not sandbox the Agent process from the host OS. Docker isolation covers verification only when configured.
 
-## Prepare
+## When you are the active Agent
 
-1. Read repository instructions, the request or PRD, relevant code and tests, and current Git status. Preserve unrelated work.
-2. Run `patchpilot --version`. If unavailable, report the installation requirement; do not silently replace PatchPilot with an informal review.
-3. Read `.patchpilot.json` if present. Run `patchpilot init` only when the user has asked to configure the repository because it creates tracked configuration and updates `.gitignore`.
-4. State the intended behavior, non-goals, invariants, allowed files or directories, protected paths, change budget, and exact verification commands.
-
-## Create and validate the contract
-
-Create the narrowest credible contract:
+Do not launch another copy of yourself. Run:
 
 ```bash
-patchpilot contract create \
-  --requirement "<observable outcome>" \
-  --allow "src/feature/**" \
-  --allow "tests/feature/**" \
-  --invariant "<behavior that must remain unchanged>" \
-  --verify "<exact test command>"
-patchpilot contract validate
+patchpilot work "<the user's observable requirement>" --agent none --format json
 ```
 
-Never use a catch-all scope, pre-fill approvals, or expand a budget merely to make an existing patch pass. Stop for user direction when the requirement is materially ambiguous, a protected path must change, or the necessary scope exceeds the confirmed contract.
+Add `--allow`, `--invariant`, or `--verify` only when repository policy or the request requires a narrower or stronger contract. Read `data.session.workspacePath` and `data.briefingPath`. Perform every task edit in that workspace, following the generated briefing.
 
-See `references/contract-and-gate.md` for contract rules, configuration, CI, and sandbox examples.
-
-## Choose the execution path
-
-For a separate coding-agent executable, let PatchPilot own the entire lifecycle:
+Then run from the original repository:
 
 ```bash
-patchpilot run -- <agent-command> <arguments...>
+patchpilot gate
+patchpilot apply
 ```
 
-Use `--apply` only when the user has authorized implementation and application. PatchPilot still refuses application unless the exact reviewed patch passes the Gate.
+For a review-only request, stop after Gate. If the user rejects the result, run `patchpilot discard`; when the session adopted existing work, discard restores the user's original WIP and removes only Agent changes.
 
-When you are the active coding agent, do not recursively launch yourself. Instead:
+## When launching an external Agent
 
-1. Run `patchpilot begin --format json`.
-2. Read `data.workspacePath` from the output.
-3. Perform every task edit in that isolated worktree, never in the original repository.
-4. Run `patchpilot diff`, `patchpilot verify`, and `patchpilot gate` from the original repository or with `--cwd` pointing to it.
-5. Run `patchpilot apply` only for an implementation request after Gate passes. For review-only work, report findings and leave the original repository unchanged.
-6. Run `patchpilot discard` when the user rejects the change or the session should be abandoned.
+One command owns the normal lifecycle and applies only a passing exact patch:
 
-For an already existing diff or CI, use stateless `patchpilot gate`. CI must pass an explicit committed contract and a Git surface such as `--base origin/main --head HEAD`.
+```bash
+patchpilot work "<requirement>"
+```
 
-## Make the change
+The default profile launches Codex with `workspace-write` and injects the complete contract into its prompt. Other profiles:
 
-- Edit only allowed files and symbols.
-- Keep APIs, dependencies, generated files, formatting, and unrelated behavior unchanged unless explicitly required.
-- Add the smallest focused test that proves the requirement and named invariants.
-- Inspect the diff after meaningful edits and remove incidental churn.
-- Treat dependencies, lockfiles, migrations, CI, secrets, ownership, and release files as separate approval boundaries.
+```bash
+patchpilot work "<requirement>" --agent claude
+patchpilot work "<requirement>" --agent aider
+patchpilot work "<requirement>" --review-only
+patchpilot work "<requirement>" --resume <codex-exec-session-id>
+```
 
-## Verify truthfully
+Use `--resume last` only for a previous non-interactive Codex exec session. For a custom executable, place it after `--`; PatchPilot exposes the contract and briefing paths through environment variables.
 
-Treat repository commands as untrusted code.
+## Respond to a blocked result
 
-- For untrusted or team-controlled repositories, configure a host-approved OCI image pinned by digest, require the sandbox, keep networking disabled, and run `patchpilot sandbox-check` first.
-- If required isolation is unavailable, stop. Never silently fall back to host execution.
-- Host verification is acceptable only when repository policy permits it. Report its provider as `host-process`, not as a sandbox.
-- Never inject credentials, home directories, Docker sockets, package tokens, or broad host environment state into a verification container.
-- Use exact commands without shell operators, substitution, or dynamically constructed command strings.
+Keep the patch isolated. Use `patchpilot status` and `patchpilot diff` to inspect it.
 
-PatchPilot binds verification and Gate evidence to the patch hash. Any subsequent code change makes that evidence stale and requires verification and Gate to run again.
-
-## Resolve Gate results
-
-Correct open findings by reducing or fixing the patch. Approval is an exception mechanism, not a bypass:
-
+- Correct code or reduce the patch, then rerun `patchpilot gate`.
 - Never approve a blocker.
-- Approve a non-blocker only with a concrete owner-authorized reason: `patchpilot approve --rule <rule-id> --reason "<reason>"`.
-- Re-run verification and Gate after code changes.
-- Apply only after a passing Gate. PatchPilot compares the patch at apply time with the exact reviewed patch.
+- Approve a non-blocker only with owner authorization and a concrete reason.
+- If inferred scope is genuinely insufficient, discard the session and restart `work` with explicit `--allow` values. Do not broaden scope merely to make a patch pass.
+
+## Use advanced commands only when needed
+
+- Use `contract`, `begin`, `run`, `verify`, and `gate` separately for controlled automation or custom orchestration.
+- Use stateless `ci --contract ... --base ... --head ...` as a required merge check.
+- Read `references/contract-and-gate.md` for CI, sandbox, and advanced contract examples.
 
 ## Report evidence
 
-Finish with the behavior change, changed files and symbols, contract/budget outcome, verification commands and exit results, isolation provider/network/image, Gate result, approvals and reasons, remaining risk, and actual commit or pull-request state.
-
-Never claim that passing tests makes a change “safe,” “secure,” or “fully isolated.” State the boundary that was enforced and the trusted components that remain.
+Report the outcome, changed files, inferred or explicit scope, budget, verification commands and isolation provider, Gate result, recovery stash when present, and remaining risk. Never call a host-process Agent or passing tests “fully isolated” or “secure.”

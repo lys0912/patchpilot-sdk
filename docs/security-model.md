@@ -13,6 +13,10 @@ PatchPilot combines an agent-independent CLI change lifecycle, SDK governance co
 - Blocker findings cannot be approved through the CLI.
 - Apply checks the current patch hash and applies the exact reviewed patch, then checks the original HEAD and cleanliness again.
 - Stateless CI requires an explicit contract and exposes stable machine-readable output and exit codes.
+- In-progress adoption stores tracked, staged, and untracked work in a retained recovery stash before cleaning the original repository.
+- Discard restores adopted WIP before removing Agent changes; setup failures attempt the same recovery before returning.
+
+Automatic contracts trade some pre-write precision for a low-friction default. They never use a repository-wide catch-all: clean repositories use detected conventional code roots, while in-progress repositories use current changed areas. Explicit team contracts and `--allow` scopes remain preferable for high-risk changes, and the post-change Gate remains authoritative.
 
 The CLI wrapper uses direct executable-and-argument process invocation rather than a shell. Its detached worktree is repository-state isolation, not host-process isolation: the Agent still has the invoking user's filesystem, network, credential, and process permissions. Put the entire Agent invocation in an operating-system or container sandbox when that threat model matters.
 

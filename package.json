@@ -1,6 +1,6 @@
 {
   "name": "@patchpilot/sdk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Agent-independent CLI and SDK for governed, explainable code changes",
   "type": "module",
   "license": "MIT",

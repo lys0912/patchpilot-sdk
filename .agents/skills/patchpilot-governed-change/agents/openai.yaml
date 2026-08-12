@@ -1,4 +1,4 @@
 interface:
   display_name: "PatchPilot Governed Change"
-  short_description: "Govern any coding agent through PatchPilot CLI"
-  default_prompt: "Use $patchpilot-governed-change to implement this request through the PatchPilot CLI with an explicit contract, isolated worktree, evidence-bound Gate, and exact-patch apply."
+  short_description: "Safely implement or continue work with PatchPilot"
+  default_prompt: "Use $patchpilot-governed-change to implement or continue this request with PatchPilot's seamless governed workflow."

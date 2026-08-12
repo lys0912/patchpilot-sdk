@@ -61,6 +61,120 @@ async function createContract(root: string, cli: Harness, allowed = ["src/**"]) 
 }
 
 describe("CLI-first lifecycle", () => {
+  test("runs the normal clean-repository journey with one command and injects the full contract", async () => {
+    const root = await createFixture("cli-work-simple");
+    fixtures.push(root);
+    const cli = harness(root);
+    const calls: Array<{ command: string; args: string[]; environment: Record<string, string> }> = [];
+    cli.setAgent(async (command, args, cwd, environment) => {
+      calls.push({ command, args, environment });
+      const path = join(cwd, "src", "catalog.js");
+      const source = await readFile(path, "utf8");
+      await writeFile(path, source.replace("price <= max", "price < max"), "utf8");
+      return 0;
+    });
+
+    expect(await runCli(["work", "Use an exclusive maximum price", "--format", "json"], cli.io)).toBe(0);
+    const result = JSON.parse(cli.stdout.at(-1)!) as { data: { applied: boolean; adopted: boolean; contract: { allowedFiles: string[]; requirement: string } } };
+
+    expect(result.data).toMatchObject({ applied: true, adopted: false });
+    expect(result.data.contract.allowedFiles).toEqual(["src/**", "tests/**"]);
+    expect(calls[0]?.command).toBe("codex");
+    expect(calls[0]?.args.slice(0, 3)).toEqual(["exec", "--sandbox", "workspace-write"]);
+    expect(calls[0]?.args.at(-1)).toContain('"requirement": "Use an exclusive maximum price"');
+    expect(calls[0]?.args.at(-1)).toContain('"allowedFiles"');
+    expect(calls[0]?.environment.PATCHPILOT_BRIEFING).toContain("PATCHPILOT CHANGE CONTRACT");
+    expect(await readFile(join(root, "src", "catalog.js"), "utf8")).toContain("price < max");
+    expect(await runCli(["status", "--format", "json"], cli.io)).toBe(2);
+  });
+
+  test("adopts in-progress work, continues it in isolation, and applies the final reviewed patch", async () => {
+    const root = await createFixture("cli-work-adopt");
+    fixtures.push(root);
+    const cli = harness(root);
+    const sourcePath = join(root, "src", "catalog.js");
+    const original = await readFile(sourcePath, "utf8");
+    await writeFile(sourcePath, original.replace("price <= max", "price < max"), "utf8");
+    cli.setAgent(async (_command, _args, cwd) => {
+      expect(await git(root, "status", "--porcelain")).toBe("");
+      const adoptedPath = join(cwd, "src", "catalog.js");
+      const adopted = await readFile(adoptedPath, "utf8");
+      expect(adopted).toContain("price < max");
+      await writeFile(adoptedPath, adopted.replace("price < max", "price !== max"), "utf8");
+      return 0;
+    });
+
+    expect(await runCli(["work", "Continue the current filtering change", "--format", "json"], cli.io)).toBe(0);
+    const result = JSON.parse(cli.stdout.at(-1)!) as { data: { applied: boolean; adopted: boolean; recoveryStash: string; contract: { allowedFiles: string[] } } };
+
+    expect(result.data.applied).toBe(true);
+    expect(result.data.adopted).toBe(true);
+    expect(result.data.recoveryStash).toHaveLength(40);
+    expect(result.data.contract.allowedFiles).toEqual(["src/**"]);
+    expect(await readFile(sourcePath, "utf8")).toContain("price !== max");
+    expect(await git(root, "stash", "list")).toContain("patchpilot recovery");
+  });
+
+  test("restores the user's original in-progress work when an adopted session is discarded", async () => {
+    const root = await createFixture("cli-work-adopt-discard");
+    fixtures.push(root);
+    const cli = harness(root);
+    const sourcePath = join(root, "src", "catalog.js");
+    const original = await readFile(sourcePath, "utf8");
+    const wip = original.replace("price <= max", "price < max");
+    await writeFile(sourcePath, wip, "utf8");
+    cli.setAgent(async (_command, _args, cwd) => {
+      await writeFile(join(cwd, "src", "catalog.js"), "agent failure\n", "utf8");
+      return 9;
+    });
+
+    expect(await runCli(["work", "Continue safely", "--format", "json"], cli.io)).toBe(1);
+    expect(await git(root, "status", "--porcelain")).toBe("");
+    expect(await runCli(["discard", "--format", "json"], cli.io)).toBe(0);
+    const discarded = JSON.parse(cli.stdout.at(-1)!) as { data: { restoredAdoptedWork: boolean } };
+    expect(discarded.data.restoredAdoptedWork).toBe(true);
+    expect((await readFile(sourcePath, "utf8")).replaceAll("\r\n", "\n")).toBe(wip.replaceAll("\r\n", "\n"));
+  });
+
+  test("supports review-only mode and Codex session continuation without hiding the briefing", async () => {
+    const root = await createFixture("cli-work-resume");
+    fixtures.push(root);
+    const cli = harness(root);
+    let invocation: { args: string[]; briefingFile?: string } | undefined;
+    cli.setAgent(async (_command, args, cwd, environment) => {
+      invocation = { args, briefingFile: environment.PATCHPILOT_BRIEFING_FILE };
+      const path = join(cwd, "src", "catalog.js");
+      const source = await readFile(path, "utf8");
+      await writeFile(path, source.replace("price <= max", "price < max"), "utf8");
+      return 0;
+    });
+
+    expect(await runCli(["work", "Continue the last Codex task", "--resume", "last", "--review-only", "--format", "json"], cli.io)).toBe(0);
+    expect(invocation?.args.slice(0, 6)).toEqual(["exec", "--sandbox", "workspace-write", "resume", "--last", "--all"]);
+    expect(invocation?.args.at(-1)).toContain("PATCHPILOT CHANGE CONTRACT");
+    expect(invocation?.briefingFile).toContain(join(".patchpilot", "sessions"));
+    expect(await readFile(join(root, "src", "catalog.js"), "utf8")).not.toContain("price < max");
+    await runCli(["discard", "--format", "json"], cli.io);
+  });
+
+  test("infers an exact root-file scope for WIP and validates Agent profiles before moving work", async () => {
+    const root = await createFixture("cli-work-root-file");
+    fixtures.push(root);
+    const cli = harness(root);
+    await writeFile(join(root, "README.md"), "# Work in progress\n", "utf8");
+
+    expect(await runCli(["work", "Finish the documentation", "--agent", "unknown", "--format", "json"], cli.io)).toBe(2);
+    expect((await readFile(join(root, "README.md"), "utf8")).replaceAll("\r\n", "\n")).toBe("# Work in progress\n");
+    expect(await git(root, "stash", "list")).toBe("");
+
+    expect(await runCli(["work", "Finish the documentation", "--agent", "none", "--format", "json"], cli.io)).toBe(0);
+    const result = JSON.parse(cli.stdout.at(-1)!) as { data: { contract: { allowedFiles: string[] } } };
+    expect(result.data.contract.allowedFiles).toEqual(["README.md"]);
+    expect(await runCli(["discard", "--format", "json"], cli.io)).toBe(0);
+    expect((await readFile(join(root, "README.md"), "utf8")).replaceAll("\r\n", "\n")).toBe("# Work in progress\n");
+    expect(await git(root, "stash", "list")).toBe("");
+  });
+
   test("initializes team policy and emits a stable JSON envelope", async () => {
     const root = await createFixture("cli-init");
     fixtures.push(root);

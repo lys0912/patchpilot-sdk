@@ -39,6 +39,13 @@ export interface CliSessionState {
   createdAt: string;
   updatedAt: string;
   agent?: { command: string[]; exitCode: number; startedAt: string; completedAt: string; isolation: "git-worktree-host-process" };
+  briefingPath?: string;
+  adoption?: {
+    stashOid: string;
+    stashMessage: string;
+    paths: string[];
+    createdAt: string;
+  };
   verification: VerificationEvidence[];
   verificationPatchHash?: string;
   approvedRules: Record<string, { reason: string; approvedAt: string }>;
