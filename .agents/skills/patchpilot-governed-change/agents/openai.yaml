@@ -1,6 +1,6 @@
 interface:
   display_name: "PatchPilot Governed Change"
-  short_description: "Safely implement or continue work with PatchPilot"
-  default_prompt: "Use $patchpilot-governed-change to implement or continue this request with PatchPilot's seamless governed workflow."
+  short_description: "Govern code changes with Hook, Gate, and recovery"
+  default_prompt: "Use $patchpilot-governed-change to implement this request with PatchPilot's Hook-protected and recoverable workflow."
 policy:
   allow_implicit_invocation: false

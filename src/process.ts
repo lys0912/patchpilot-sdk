@@ -39,11 +39,21 @@ export async function runInteractiveCommand(
       windowsHide: true,
       stdio: options.input === undefined ? "inherit" : ["pipe", "inherit", "inherit"],
       env: { ...process.env, ...options.environment, ...invocation.environment },
-      ...(options.signal ? { signal: options.signal } : {}),
     });
+    const abort = () => {
+      if (child.exitCode !== null) return;
+      if (process.platform === "win32" && child.pid) {
+        spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+      } else child.kill("SIGTERM");
+    };
+    options.signal?.addEventListener("abort", abort, { once: true });
+    if (options.signal?.aborted) abort();
     if (options.input !== undefined) child.stdin?.end(options.input);
     child.on("error", reject);
-    child.on("close", (code) => resolve(code ?? -1));
+    child.on("close", (code) => {
+      options.signal?.removeEventListener("abort", abort);
+      resolve(code ?? -1);
+    });
   });
 }
 

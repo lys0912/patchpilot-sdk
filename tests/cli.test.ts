@@ -32,7 +32,7 @@ function harness(cwd: string): Harness {
       cwd,
       stdout(value) { stdout.push(value); },
       stderr(value) { stderr.push(value); },
-      runAgent(command, args, workdir, environment, input) { return agent(command, args, workdir, environment, input); },
+      runAgent(command, args, workdir, environment, input, signal) { return agent(command, args, workdir, environment, input, signal); },
       agentAvailable(command, workdir) { return agentAvailable ? agentAvailable(command, workdir) : true; },
     },
   };
@@ -90,7 +90,8 @@ describe("CLI-first lifecycle", () => {
     expect(calls[0]?.input).toContain('"allowedFiles"');
     expect(calls[0]?.environment.PATCHPILOT_BRIEFING).toContain("PATCHPILOT CHANGE CONTRACT");
     expect(await readFile(join(root, "src", "catalog.js"), "utf8")).toContain("price < max");
-    expect(await runCli(["status", "--format", "json"], cli.io)).toBe(2);
+    expect(await runCli(["status", "--format", "json"], cli.io)).toBe(0);
+    expect(JSON.parse(cli.stdout.at(-1)!).data.phase).toBe("applied");
   });
 
   test("adopts in-progress work, continues it in isolation, and applies the final reviewed patch", async () => {
@@ -284,7 +285,8 @@ describe("CLI-first lifecycle", () => {
     expect(gate.data.patchHash).toHaveLength(64);
     expect(await runCli(["apply", "--format", "json"], cli.io)).toBe(0);
     expect(await readFile(join(root, "src", "catalog.js"), "utf8")).toContain("price < max");
-    expect(await runCli(["status", "--format", "json"], cli.io)).toBe(2);
+    expect(await runCli(["status", "--format", "json"], cli.io)).toBe(0);
+    expect(JSON.parse(cli.stdout.at(-1)!).data.phase).toBe("applied");
   });
 
   test("blocks out-of-contract files and refuses apply", async () => {

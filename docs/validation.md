@@ -1,5 +1,7 @@
 # Validation
 
+The Windows acceptance run also exercises a real globally installed package with Codex CLI: an intentional relative `apply_patch` against the original repository is denied before execution, while absolute edits under the governed workspace pass; the Agent then runs `patchpilot retry --apply`, the Gate passes, the exact patch is promoted, and the fixture's Node tests pass in the original repository. This caught and fixed real compatibility issues in matcher syntax, Hook document shape, worktree metadata access, launcher quoting, and post-Apply panel behavior that protocol-only tests did not expose.
+
 PatchPilot has deterministic CLI/SDK tests, black-box CLI validation, an optional real-model SDK test, package validation, and environment-specific Docker validation.
 
 ## Unit and integration suite
@@ -50,6 +52,12 @@ PatchPilot has deterministic CLI/SDK tests, black-box CLI validation, an optiona
 - standard-input Codex briefing delivery and explicit model selection;
 - bundled Skill installation into Codex and Claude user-level discovery directories.
 - high-severity detection of broad, unrelated test-fixture literal rewrites.
+- idempotent Codex Hook installation that preserves unrelated user Hook groups;
+- synchronous pre-tool rejection for original-repository, workspace-escape, protected, and out-of-contract writes;
+- live original-repository mutation detection and wrapped-Agent abort signaling;
+- human-readable protection panels with blocking reasons and one next action;
+- orphaned-session recovery and fresh verification/Gate/apply retry;
+- combined Skill/Hook setup and environment doctor output.
 
 ## Build checks
 

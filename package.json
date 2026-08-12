@@ -1,6 +1,6 @@
 {
   "name": "@patchpilot/sdk",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Agent-independent CLI and SDK for governed, explainable code changes",
   "type": "module",
   "engines": {"node": ">=20"},
@@ -30,7 +30,7 @@
     "build:cli": "bun build src/cli.ts --target node --outfile dist/cli.js",
     "prepack": "bun run build",
     "typecheck": "bun node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
-    "test": "bun test tests/adapter-conformance.test.ts tests/glob.test.ts tests/quality-policy.test.ts tests/verification.test.ts tests/sandbox.test.ts tests/skill.test.ts tests/cli.test.ts tests/sdk.integration.test.ts tests/complete-sdk.test.ts --timeout 30000",
+    "test": "bun test tests/adapter-conformance.test.ts tests/glob.test.ts tests/quality-policy.test.ts tests/verification.test.ts tests/sandbox.test.ts tests/hooks.test.ts tests/skill.test.ts tests/cli.test.ts tests/sdk.integration.test.ts tests/complete-sdk.test.ts --timeout 30000",
     "check": "bun run typecheck && bun run test && bun run build && bun scripts/cli-real-e2e.ts && bun scripts/packed-cli-e2e.ts",
     "example:cli": "bun examples/node-cli.ts",
     "e2e:cli": "bun run build && bun scripts/cli-real-e2e.ts",

@@ -27,6 +27,15 @@ export interface CliGateRecord {
   reasons: string[];
 }
 
+export interface CliAuditEvent {
+  schemaVersion: 1;
+  id: string;
+  sessionId: string;
+  type: string;
+  createdAt: string;
+  data: Record<string, unknown>;
+}
+
 export interface CliSessionState {
   schemaVersion: 1;
   id: string;
@@ -39,6 +48,11 @@ export interface CliSessionState {
   createdAt: string;
   updatedAt: string;
   agent?: { command: string[]; exitCode: number; startedAt: string; completedAt: string; isolation: "git-worktree-host-process" };
+  guard?: {
+    status: "clean" | "tripped";
+    checkedAt: string;
+    paths?: string[];
+  };
   briefingPath?: string;
   adoption?: {
     stashOid: string;
@@ -99,6 +113,18 @@ export class CliSessionStore {
     return readdirSync(root, { withFileTypes: true }).filter((item) => item.isDirectory()).flatMap((item) => {
       try { return [this.load(item.name)]; } catch { return []; }
     }).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  events(id: string): CliAuditEvent[] {
+    assertSessionId(id);
+    const path = join(this.runtimeRoot, "sessions", id, "events.jsonl");
+    if (!existsSync(path)) return [];
+    return readFileSync(path, "utf8").split(/\r?\n/).filter(Boolean).flatMap((line) => {
+      try {
+        const event = JSON.parse(line) as CliAuditEvent;
+        return event.schemaVersion === 1 && event.sessionId === id ? [event] : [];
+      } catch { return []; }
+    });
   }
 
   setActive(id: string): void {

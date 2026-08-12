@@ -2,7 +2,8 @@ import { mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { git, runCommand, runCommandWithInput } from "./process.js";
 import { normalizePath } from "./glob.js";
-import type { DiffFile, DiffSnapshot } from "./types.js";
+import { snapshotWorkingDiff } from "./inspect.js";
+import type { DiffSnapshot } from "./types.js";
 
 export interface RepositorySnapshot {
   root: string;
@@ -33,10 +34,12 @@ export class IsolatedWorkspace {
     this.head = head;
   }
 
-  static async create(repository: RepositorySnapshot, dataDirectory: string, taskId: string): Promise<IsolatedWorkspace> {
+  static async create(repository: RepositorySnapshot, dataDirectory: string, taskId: string, options: { preferClone?: boolean } = {}): Promise<IsolatedWorkspace> {
     const path = resolve(dataDirectory, "worktrees", taskId);
     await mkdir(dirname(path), { recursive: true });
-    const worktree = await runCommand("git", ["worktree", "add", "--detach", path, repository.head], repository.root);
+    const worktree = options.preferClone
+      ? { exitCode: 1, stdout: "", stderr: "Local clone selected for active-Agent sandbox compatibility." }
+      : await runCommand("git", ["worktree", "add", "--detach", path, repository.head], repository.root);
     if (worktree.exitCode !== 0) {
       await rm(path, { recursive: true, force: true });
       const clone = await runCommand("git", ["clone", "--quiet", "--no-hardlinks", "--no-checkout", repository.root, path], repository.root);
@@ -84,33 +87,7 @@ export class IsolatedWorkspace {
   }
 
   async snapshot(): Promise<DiffSnapshot> {
-    await git(this.path, "add", "-N", "--all");
-    const patchResult = await runCommand("git", ["diff", "--binary", "--no-ext-diff", this.head], this.path);
-    if (patchResult.exitCode !== 0) throw new Error(`git diff failed: ${patchResult.stderr}`);
-    const patch = patchResult.stdout;
-    const numstat = await git(this.path, "diff", "--numstat", "--no-renames", this.head);
-    const statusLines = (await git(this.path, "diff", "--name-status", "--no-renames", this.head)).split(/\r?\n/).filter(Boolean);
-    const statusByPath = new Map(statusLines.map((line) => {
-      const [status = "M", ...parts] = line.split("\t");
-      return [normalizePath(parts.at(-1) ?? ""), status[0]];
-    }));
-    const files: DiffFile[] = numstat.split(/\r?\n/).filter(Boolean).map((line) => {
-      const [added = "0", deleted = "0", path = ""] = line.split("\t");
-      const normalized = normalizePath(path);
-      const code = statusByPath.get(normalized);
-      return {
-        path: normalized,
-        additions: added === "-" ? 0 : Number(added),
-        deletions: deleted === "-" ? 0 : Number(deleted),
-        status: code === "A" ? "added" : code === "D" ? "deleted" : code === "R" ? "renamed" : "modified",
-      };
-    });
-    return {
-      patch,
-      files,
-      additions: files.reduce((sum, file) => sum + file.additions, 0),
-      deletions: files.reduce((sum, file) => sum + file.deletions, 0),
-    };
+    return snapshotWorkingDiff(this.path, this.head);
   }
 
   async restoreFile(relativePath: string, existed: boolean, previous: string | Buffer): Promise<void> {

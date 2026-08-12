@@ -4,6 +4,12 @@ PatchPilot CLI uses `.patchpilot.json` for committed team defaults and `.patchpi
 
 ## Primary workflow
 
+### `patchpilot setup --target codex|claude|all`
+
+Installs the bundled Skill and, when Codex is selected, merges an idempotent synchronous `PreToolUse` Hook into the user's `~/.codex/hooks.json`. Existing unrelated Hook groups are preserved. Codex requires the user to review and trust the exact Hook definition with `/hooks`; installation alone does not bypass that trust boundary.
+
+`patchpilot doctor` checks the Git repository, optional team policy, available Agent executables, installed Codex Hook, and unfinished session state. It distinguishes required failures from optional warnings.
+
 ### `patchpilot work "REQUIREMENT"`
 
 This is the default user-facing command. It combines repository-state detection, contract construction, worktree creation, Agent briefing, Agent execution, verification, Gate, and exact-patch application.
@@ -27,6 +33,8 @@ For named profiles, PatchPilot injects the complete JSON contract into the Agent
 
 `work` applies a passing patch by default. `--review-only` retains it for `diff`, `apply`, or `discard`.
 
+During a wrapped Agent run, PatchPilot polls the original repository. A new tracked, staged, or untracked path records `guard.tripped`, terminates the wrapped process tree, and permanently blocks that Gate attempt. The final Gate and Apply checks remain authoritative. After the unexpected original path is restored, `retry` records `guard.cleared` and performs a fresh review.
+
 ### Automatic scope and verification
 
 For a clean repository, PatchPilot infers non-catch-all scopes from conventional roots such as `src`, `tests`, `app`, `packages`, `lib`, `cmd`, and `internal`. Small root-level libraries receive exact source, type, test, and documentation file scopes instead of invalid file-as-directory globs. For a dirty repository, PatchPilot starts from the changed areas and adds existing safe companions needed to finish the change, such as tests/docs for source WIP or root-level types/tests/docs for a root implementation file. Explicit repeated `--allow` values override inference.
@@ -36,6 +44,12 @@ Verification uses repeated `--verify` values, then configured commands, then det
 ### `patchpilot skill install`
 
 Installs the bundled `$patchpilot-governed-change` Skill at user scope. The default `--target all` writes both `~/.agents/skills/patchpilot-governed-change` for Codex and `~/.claude/skills/patchpilot-governed-change` for Claude Code. Select one with `--target codex` or `--target claude`. Existing copies are preserved unless `--force` is explicit.
+
+### `patchpilot hook pre-tool`
+
+This is the JSON-stdin handler used by the Codex Hook. With an active PatchPilot session it denies supported write tools in the original repository, workspace escapes, protected paths, and paths outside the contract before the tool executes. In the original repository it permits PatchPilot lifecycle commands and a narrow set of read-only inspection commands. Without an active session it is inert.
+
+Some specialized and hosted tool paths are outside normal local tool Hook coverage. The Hook is an early enforcement layer, not the sole security boundary; live guarding, final-diff policy, exact-patch Gate, Apply checks, and CI remain required.
 
 ### In-progress adoption
 
@@ -99,7 +113,10 @@ Removes the isolated worktree and preserves the terminal audit record. For an ad
 
 ## Session management
 
-- `status [--session ID]`
+- `status|panel [--session ID]`: lifecycle, protection state, blocking reasons, and next action. Without `--session`, it shows the active session or falls back to the most recently completed session.
+- `recover [--session ID]`: reactivate an isolated session after restart or a lost active pointer.
+- `retry [--apply]`: rerun verification and Gate, optionally applying the passing exact patch.
+- `audit [--session ID]`: render the append-only lifecycle, Hook/guard, verification, Gate, recovery, and promotion events.
 - `list`
 - `diff [--session ID] [--stat]`
 - `approve --rule ID --reason TEXT`

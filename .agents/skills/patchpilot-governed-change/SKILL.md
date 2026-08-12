@@ -1,17 +1,17 @@
 ---
 name: patchpilot-governed-change
-description: Implement, continue, or review a code change through PatchPilot's low-friction CLI governance. Use when Codex should protect in-progress work, infer or enforce file/symbol/budget scope, work in an isolated Git worktree, bind verification to the exact patch, pass an auditable Gate, or safely apply/discard changes.
+description: Implement, continue, recover, or review a code change through PatchPilot's CLI, native pre-tool Hook, live original-repository guard, isolated workspace, exact-patch Gate, and human-readable status panel. Use when Codex should protect new or in-progress work, enforce file/symbol/budget scope before writes, diagnose a blocked session, retry verification, or safely apply/discard changes.
 ---
 
 # PatchPilot Governed Change
 
-Use the simple path by default. PatchPilot automatically handles clean repositories and existing uncommitted work, creates a recovery stash when adopting work, infers a contract, prepares an isolated worktree, and retains the exact reviewed patch.
+Use the simple path by default. PatchPilot handles clean repositories and existing work, creates a recovery stash when adopting work, infers a contract, prepares an isolated workspace, watches the original repository while an external Agent runs, and promotes only the exact passing patch.
 
-PatchPilot isolates repository changes. It does not sandbox the Agent process from the host OS. Docker isolation covers verification only when configured.
+PatchPilot's Codex Hook can deny supported tool calls before they execute. The CLI guard stops a wrapped Agent when the original repository changes. These controls do not form an operating-system sandbox; Docker isolation covers verification only when configured.
 
-If the `patchpilot` command is unavailable, stop before changing code and tell the user to install `@patchpilot/sdk`. Do not emulate the Gate manually. The user can install or refresh this Skill with `patchpilot skill install --force`.
+If `patchpilot` is unavailable, stop before changing code and tell the user to install `@patchpilot/sdk`. Do not emulate the Gate. Recommend `patchpilot setup --target codex --force`, then `patchpilot doctor`; the user must trust the installed Codex Hook in `/hooks`.
 
-If the current prompt already says that you are inside a PatchPilot governed worktree, or provides `PATCHPILOT_SESSION_ID` / a PatchPilot contract briefing, do not start another PatchPilot session. Implement the supplied contract directly in the current worktree and return control to the parent CLI.
+If the current prompt already says that you are inside a PatchPilot governed worktree, or provides `PATCHPILOT_SESSION_ID` or a PatchPilot contract briefing, do not start another PatchPilot session. Implement the supplied contract directly in the current worktree and return control to the parent CLI.
 
 ## When you are the active Agent
 
@@ -25,20 +25,21 @@ Add `--allow`, `--invariant`, or `--verify` only when repository policy or the r
 
 Use exactly the workspace returned by PatchPilot. Never copy, clone, mirror, or reinitialize the repository yourself. PatchPilot owns its worktree or clone fallback. If that workspace cannot be edited, stop and report the error.
 
-Record `git status --porcelain` in the original repository immediately after `work` returns. Before Gate and again before Apply, verify the original repository still has exactly that status. If it changed—including a cache, package store, lockfile, mirror, or temporary directory—stop and report a governance violation. Never copy files from the governed workspace into the original repository; only `patchpilot apply` may promote them.
+For file-edit tools without a working-directory field, use absolute target paths under the returned workspace so the PreToolUse Hook can prove the write is governed. Codex Hook input does not reliably include a per-call shell working directory, so an Agent attached to the original repository must not run arbitrary shell commands directly. Use read-only inspection there and run configured checks through `patchpilot verify` or the finish command below. Wrapped `patchpilot work` mode is the option for unrestricted development commands inside the Agent workspace.
 
-Do not install packages or create a new lockfile merely to run verification. Use the contract's existing verification commands. If required dependencies are missing, stop with the session isolated and report the missing prerequisite.
+Record `git status --porcelain` in the original repository immediately after `work` returns. Before Gate and again before Apply, verify the original repository still has exactly that status. If it changed, including a cache, package store, lockfile, mirror, or temporary directory, stop and report a governance violation. Never copy files from the governed workspace into the original repository; only `patchpilot apply` may promote them.
 
-Then run from the original repository:
+Do not install packages or create a new lockfile merely to run verification. Run `patchpilot verify` to execute the contract's checks in the governed workspace. If required dependencies are missing, stop with the session isolated and report the missing prerequisite.
+
+Show the user the current protection state with `patchpilot panel`. When implementation is ready, use the single recovery-aware finish command from the original repository:
 
 ```bash
-patchpilot gate
-patchpilot apply
+patchpilot retry --apply
 ```
 
 If Gate reports an intentional API-signature concern that is not already covered by the explicit requirement, keep the patch isolated and report it. Do not invent a bypass, approve a blocker, or create wrapper scripts outside the repository.
 
-For a review-only request, stop after Gate. If the user rejects the result, run `patchpilot discard`; when the session adopted existing work, discard restores the user's original WIP and removes only Agent changes.
+For a review-only request, run `patchpilot retry` without `--apply`. If the user rejects the result, run `patchpilot discard`; when the session adopted existing work, discard restores the user's original WIP and removes only Agent changes.
 
 ## When launching an external Agent
 
@@ -61,9 +62,11 @@ Use `--resume last` only for a previous non-interactive Codex exec session. For 
 
 ## Respond to a blocked result
 
-Keep the patch isolated. Use `patchpilot status` and `patchpilot diff` to inspect it.
+Keep the patch isolated. Run `patchpilot panel` first; it states where the code is, why promotion stopped, and the next command. Use `patchpilot diff` only when code-level detail is needed.
 
-- Correct code or reduce the patch, then rerun `patchpilot gate`.
+- If no active session is visible after a restart, run `patchpilot recover`.
+- Correct code or reduce the patch in the governed workspace, then run `patchpilot retry --apply`.
+- If the live guard found an original-repository write, restore or move only the reported unexpected path; `retry` records that the guard was cleared before rerunning the Gate.
 - Never approve a blocker.
 - Approve a non-blocker only with owner authorization and a concrete reason.
 - If inferred scope is genuinely insufficient, discard the session and restart `work` with explicit `--allow` values. Do not broaden scope merely to make a patch pass.
@@ -76,4 +79,4 @@ Keep the patch isolated. Use `patchpilot status` and `patchpilot diff` to inspec
 
 ## Report evidence
 
-Report the outcome, changed files, inferred or explicit scope, budget, verification commands and isolation provider, Gate result, recovery stash when present, and remaining risk. Never call a host-process Agent or passing tests “fully isolated” or “secure.”
+Report the panel outcome first, then changed files, scope, budget, verification and isolation provider, Hook/guard result, Gate result, recovery stash, and remaining risk. Never call a host-process Agent or passing tests "fully isolated" or "secure."

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { appendFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { assertValidChangeContract, validateChangeContract } from "./contract.js";
 import { PatchPilot } from "./patchpilot.js";
 import { commandAvailable, git, runInteractiveCommand, runCommand } from "./process.js";
+import { watchOriginalRepository, type OriginalGuardViolation } from "./guard.js";
+import { codexHookInstalled, codexHookOutput, evaluatePreToolUse, installCodexHook, recordHookDecision, type AgentHookInput } from "./hooks.js";
 import { recalculateReview, renderReviewMarkdown } from "./review.js";
 import { DockerVerificationSandbox } from "./sandbox.js";
 import { CliSessionStore, DEFAULT_CLI_CONFIG, loadCliConfig, type CliSessionState, type PatchPilotCliConfig } from "./cli-state.js";
@@ -18,7 +20,7 @@ export interface CliIO {
   cwd: string;
   stdout(value: string): void;
   stderr(value: string): void;
-  runAgent(command: string, args: string[], cwd: string, environment: Record<string, string>, input?: string): Promise<number>;
+  runAgent(command: string, args: string[], cwd: string, environment: Record<string, string>, input?: string, signal?: AbortSignal): Promise<number>;
   agentAvailable?(command: string, cwd: string): boolean | Promise<boolean>;
 }
 
@@ -26,7 +28,7 @@ export const defaultCliIO: CliIO = {
   cwd: process.cwd(),
   stdout: (value) => console.log(value),
   stderr: (value) => console.error(value),
-  runAgent: (command, args, cwd, environment, input) => runInteractiveCommand(command, args, cwd, { environment, ...(input === undefined ? {} : { input }) }),
+  runAgent: (command, args, cwd, environment, input, signal) => runInteractiveCommand(command, args, cwd, { environment, ...(input === undefined ? {} : { input }), ...(signal ? { signal } : {}) }),
   agentAvailable: (command, cwd) => commandAvailable(command, cwd),
 };
 
@@ -34,6 +36,7 @@ interface CommandResult {
   exitCode: number;
   data?: unknown;
   text?: string;
+  stderrText?: string;
 }
 
 class CliUsageError extends Error {}
@@ -51,7 +54,8 @@ export async function runCli(argv: string[], io: CliIO = defaultCliIO): Promise<
   const quiet = patchPilotArgv.includes("--quiet");
   try {
     const result = await dispatch(command, values, io);
-    if (!quiet) renderSuccess(command, result, format, io);
+    if (result.stderrText) io.stderr(result.stderrText);
+    else if (!quiet) renderSuccess(command, result, format, io);
     return result.exitCode;
   } catch (error) {
     const exitCode = error instanceof CliUsageError ? 2 : 2;
@@ -64,15 +68,21 @@ export async function runCli(argv: string[], io: CliIO = defaultCliIO): Promise<
 
 async function dispatch(command: string, values: string[], io: CliIO): Promise<CommandResult> {
   if (["help", "--help", "-h"].includes(command)) return { exitCode: 0, text: usage() };
-  if (command === "version" || command === "--version" || command === "-v") return { exitCode: 0, text: "PatchPilot CLI 0.5.0" };
+  if (command === "version" || command === "--version" || command === "-v") return { exitCode: 0, text: "PatchPilot CLI 0.6.0" };
   if (command === "init") return initCommand(values, io);
+  if (command === "setup") return setupCommand(values, io);
   if (command === "work") return workCommand(values, io);
   if (command === "skill") return skillCommand(values, io);
+  if (command === "hook") return hookCommand(values, io);
+  if (command === "doctor") return doctorCommand(values, io);
+  if (command === "recover") return recoverCommand(values, io);
+  if (command === "retry") return retryCommand(values, io);
   if (command === "contract") return contractCommand(values, io);
   if (command === "begin") return beginCommand(values, io);
   if (command === "run") return runCommandWrapper(values, io);
-  if (command === "status") return statusCommand(values, io);
+  if (command === "status" || command === "panel") return statusCommand(values, io);
   if (command === "list") return listCommand(values, io);
+  if (command === "audit") return auditCommand(values, io);
   if (command === "diff") return diffCommand(values, io);
   if (command === "verify") return verifyCommand(values, io);
   if (command === "gate" || command === "ci") return gateCommand(values, io, command === "ci");
@@ -95,6 +105,25 @@ async function initCommand(values: string[], io: CliIO): Promise<CommandResult> 
   const ignore = existsSync(ignorePath) ? await readFile(ignorePath, "utf8") : "";
   if (!ignore.split(/\r?\n/).includes(".patchpilot/")) await writeFile(ignorePath, `${ignore}${ignore && !ignore.endsWith("\n") ? "\n" : ""}.patchpilot/\n`, "utf8");
   return { exitCode: 0, data: { repositoryRoot: root, configPath, ignoredRuntime: ".patchpilot/" }, text: `Initialized PatchPilot CLI.\nConfig: ${configPath}\nRuntime state: ${join(root, ".patchpilot")} (Git-ignored)` };
+}
+
+async function setupCommand(values: string[], _io: CliIO): Promise<CommandResult> {
+  const parsed = parse(values, ["--format", "--target", "--home"], ["--force", "--quiet"]);
+  const target = parsed.one("--target") ?? "all";
+  if (!(["codex", "claude", "all"] as string[]).includes(target)) throw new CliUsageError(`Unknown setup target: ${target}. Use codex, claude, or all.`);
+  const home = resolve(parsed.one("--home") ?? homedir());
+  const skills = await installBundledSkill(home, target as SkillInstallTarget, parsed.has("--force"));
+  const hookPath = target === "claude" ? undefined : await installCodexHook(home);
+  return {
+    exitCode: 0,
+    data: { target, skills, codexHook: hookPath, hookTrustRequired: Boolean(hookPath) },
+    text: [
+      "PatchPilot Agent integration installed.",
+      ...skills.map((path) => `Skill: ${path}`),
+      ...(hookPath ? [`Codex pre-tool Hook: ${hookPath}`, "Next: start a new Codex session, open /hooks, and trust the PatchPilot Hook definition."] : []),
+      "Run `patchpilot doctor` inside a repository to verify readiness.",
+    ].join("\n"),
+  };
 }
 
 async function skillCommand(values: string[], _io: CliIO): Promise<CommandResult> {
@@ -126,6 +155,48 @@ export async function installBundledSkill(home: string, target: SkillInstallTarg
     await cp(source, destination, { recursive: true, force: false, errorOnExist: true });
   }
   return destinations;
+}
+
+async function hookCommand(values: string[], _io: CliIO): Promise<CommandResult> {
+  const action = values[0] && !values[0].startsWith("-") ? values[0] : undefined;
+  if (action === "install") {
+    const parsed = parse(values.slice(1), ["--format", "--home"], ["--quiet"]);
+    const path = await installCodexHook(resolve(parsed.one("--home") ?? homedir()));
+    return { exitCode: 0, data: { installed: true, path }, text: `Installed Codex pre-tool Hook: ${path}\nStart a new Codex session and trust it with /hooks.` };
+  }
+  if (action !== "pre-tool") throw new CliUsageError("Use `patchpilot hook install` or `patchpilot hook pre-tool`.");
+  const raw = readFileSync(0, "utf8").replace(/^\uFEFF/, "");
+  let input: AgentHookInput;
+  try { input = JSON.parse(raw) as AgentHookInput; }
+  catch { throw new CliUsageError("PatchPilot Hook expected one JSON object on stdin."); }
+  const decision = evaluatePreToolUse(input);
+  recordHookDecision(input, decision);
+  return { exitCode: 0, data: decision, text: codexHookOutput(decision) };
+}
+
+async function doctorCommand(values: string[], io: CliIO): Promise<CommandResult> {
+  const parsed = parse(values, ["--cwd", "--format", "--home"], ["--quiet"]);
+  const requested = resolve(parsed.one("--cwd") ?? io.cwd);
+  const rootResult = await runCommand("git", ["rev-parse", "--show-toplevel"], requested);
+  const root = rootResult.exitCode === 0 ? resolve(rootResult.stdout.trim()) : requested;
+  const home = resolve(parsed.one("--home") ?? homedir());
+  const store = new CliSessionStore(root);
+  const activeId = store.activeId();
+  const active = activeId ? store.load(activeId) : undefined;
+  const checks = [
+    { id: "git-repository", ok: rootResult.exitCode === 0, required: true, message: rootResult.exitCode === 0 ? root : "Current directory is not a Git repository." },
+    { id: "policy", ok: existsSync(join(root, ".patchpilot.json")), required: false, message: existsSync(join(root, ".patchpilot.json")) ? ".patchpilot.json is present." : "Optional: run patchpilot init to commit team policy." },
+    { id: "codex", ok: commandAvailable("codex", root), required: false, message: commandAvailable("codex", root) ? "Codex CLI is available." : "Codex CLI was not found; choose another Agent profile if needed." },
+    { id: "claude", ok: commandAvailable("claude", root), required: false, message: commandAvailable("claude", root) ? "Claude Code is available." : "Claude Code was not found." },
+    { id: "codex-hook", ok: codexHookInstalled(home), required: false, message: codexHookInstalled(home) ? "Codex PreToolUse protection is installed; verify trust with /hooks." : "Run patchpilot setup --target codex --force for tool-call protection." },
+    { id: "active-session", ok: !active || ["applied", "discarded"].includes(active.phase), required: false, message: active ? `Session ${active.id} is ${active.phase}; run patchpilot status.` : "No unfinished PatchPilot session." },
+  ];
+  const failedRequired = checks.filter((item) => item.required && !item.ok);
+  return {
+    exitCode: failedRequired.length ? 2 : 0,
+    data: { ready: failedRequired.length === 0, repositoryRoot: root, checks },
+    text: ["PATCHPILOT DOCTOR", "", ...checks.map((item) => `${item.ok ? "[OK]" : item.required ? "[FAIL]" : "[WARN]"} ${item.message}`), "", failedRequired.length ? "Not ready. Fix required checks before starting work." : "Ready. Start with: patchpilot work \"your requirement\""].join("\n"),
+  };
 }
 
 async function workCommand(values: string[], io: CliIO): Promise<CommandResult> {
@@ -170,7 +241,7 @@ async function workCommand(values: string[], io: CliIO): Promise<CommandResult> 
   try {
     if (dirtyPaths.length) adoption = await stashForAdoption(root, id, dirtyPaths);
     const repository = await inspectRepository(root);
-    workspace = await IsolatedWorkspace.create(repository, store.runtimeRoot, id);
+    workspace = await IsolatedWorkspace.create(repository, store.runtimeRoot, id, { preferClone: profile === "none" });
     if (adoption) {
       const restored = await runCommand("git", ["stash", "apply", "--index", adoption.stashOid], workspace.path);
       if (restored.exitCode !== 0) throw new Error(`Could not restore the in-progress work inside the governed workspace: ${restored.stderr.trim()}`);
@@ -422,6 +493,16 @@ async function executeWorkAgent(
 ): Promise<CommandResult> {
   const store = new CliSessionStore(root);
   const startedAt = new Date().toISOString();
+  const controller = new AbortController();
+  let guardViolation: OriginalGuardViolation | undefined;
+  const guard = watchOriginalRepository(root, (violation) => {
+    guardViolation = violation;
+    state.guard = { status: "tripped", checkedAt: violation.detectedAt, paths: violation.paths };
+    store.save(state);
+    store.appendEvent(state.id, "guard.tripped", { paths: violation.paths, status: violation.status });
+    io.stderr(`PatchPilot guard: stopped the Agent because the original repository changed (${violation.paths.join(", ")}).`);
+    controller.abort();
+  });
   let agentExit: number;
   try {
     agentExit = await io.runAgent(invocation.command, invocation.args, state.workspacePath, {
@@ -430,34 +511,35 @@ async function executeWorkAgent(
       PATCHPILOT_WORKSPACE: state.workspacePath,
       PATCHPILOT_BRIEFING: briefing,
       ...(state.briefingPath ? { PATCHPILOT_BRIEFING_FILE: state.briefingPath } : {}),
-    }, invocation.input);
+    }, invocation.input, controller.signal);
   } catch (error) {
     state.phase = "agent-failed";
     state.agent = { command: [invocation.command, ...invocation.args], exitCode: -1, startedAt, completedAt: new Date().toISOString(), isolation: "git-worktree-host-process" };
     store.save(state);
     store.appendEvent(state.id, "agent.failed", { command: state.agent.command, error: error instanceof Error ? error.message : String(error) });
     throw error;
+  } finally {
+    guard.stop();
+    guardViolation = guardViolation ?? await guard.result;
   }
+  if (!guardViolation) state.guard = { status: "clean", checkedAt: new Date().toISOString() };
   state.agent = { command: [invocation.command, ...invocation.args], exitCode: agentExit, startedAt, completedAt: new Date().toISOString(), isolation: "git-worktree-host-process" };
-  if (agentExit !== 0) state.phase = "agent-failed";
+  if (agentExit !== 0 || guardViolation) state.phase = "agent-failed";
   store.save(state);
   store.appendEvent(state.id, "agent.completed", { command: state.agent.command, exitCode: agentExit, isolation: state.agent.isolation });
   const gate = await gateActiveSession(root, state, parsed, io);
-  const passed = agentExit === 0 && gate.exitCode === 0;
+  const passed = agentExit === 0 && !guardViolation && gate.exitCode === 0;
   if (autoApply && passed) await applySession(root, state);
   const snapshot = state.gate?.result.diff;
-  const recovery = state.adoption ? `\nRecovery stash retained: ${state.adoption.stashOid}` : "";
-  const outcome = passed
-    ? autoApply ? "PASS — the exact reviewed patch was applied." : "PASS — review-only mode kept the patch isolated."
-    : `BLOCKED — the original repository was not modified. Inspect session ${state.id}.`;
+  const panel = await statusData(root, state, store);
   return {
     exitCode: passed ? 0 : 1,
     data: {
       outcome: passed ? "passed" : "blocked", applied: passed && autoApply, adopted: Boolean(state.adoption),
       session: publicSession(state), contract: state.contract, agent: state.agent, gate: gate.data,
-      diff: snapshot ? summary(snapshot) : undefined, recoveryStash: state.adoption?.stashOid,
+      diff: snapshot ? summary(snapshot) : undefined, recoveryStash: state.adoption?.stashOid, status: panel,
     },
-    text: `${outcome}\n${snapshot ? `${snapshot.files.length} files, +${snapshot.additions}/-${snapshot.deletions}` : "No patch produced."}${recovery}`,
+    text: renderStatus(panel),
   };
 }
 
@@ -574,30 +656,44 @@ async function runCommandWrapper(values: string[], io: CliIO): Promise<CommandRe
   const store = new CliSessionStore(root);
   const state = begun;
   const startedAt = new Date().toISOString();
+  const controller = new AbortController();
+  let guardViolation: OriginalGuardViolation | undefined;
+  const guard = watchOriginalRepository(root, (violation) => {
+    guardViolation = violation;
+    state.guard = { status: "tripped", checkedAt: violation.detectedAt, paths: violation.paths };
+    store.save(state);
+    store.appendEvent(state.id, "guard.tripped", { paths: violation.paths, status: violation.status });
+    io.stderr(`PatchPilot guard: stopped the Agent because the original repository changed (${violation.paths.join(", ")}).`);
+    controller.abort();
+  });
   let exitCode: number;
   try {
     exitCode = await io.runAgent(agent[0]!, agent.slice(1), state.workspacePath, {
       PATCHPILOT_SESSION_ID: state.id,
       PATCHPILOT_CONTRACT: state.contractPath,
       PATCHPILOT_WORKSPACE: state.workspacePath,
-    });
+    }, undefined, controller.signal);
   } catch (error) {
     state.phase = "agent-failed";
     state.agent = { command: agent, exitCode: -1, startedAt, completedAt: new Date().toISOString(), isolation: "git-worktree-host-process" };
     store.save(state);
     store.appendEvent(state.id, "agent.failed", { command: agent, error: error instanceof Error ? error.message : String(error) });
     throw error;
+  } finally {
+    guard.stop();
+    guardViolation = guardViolation ?? await guard.result;
   }
+  if (!guardViolation) state.guard = { status: "clean", checkedAt: new Date().toISOString() };
   state.agent = { command: agent, exitCode, startedAt, completedAt: new Date().toISOString(), isolation: "git-worktree-host-process" };
-  if (exitCode !== 0) state.phase = "agent-failed";
+  if (exitCode !== 0 || guardViolation) state.phase = "agent-failed";
   store.save(state);
   store.appendEvent(state.id, "agent.completed", { command: agent, exitCode, isolation: "git-worktree-host-process" });
   const gate = await gateActiveSession(root, state, parsed, io);
-  if (parsed.has("--apply") && exitCode === 0 && gate.exitCode === 0) await applySession(root, state);
+  if (parsed.has("--apply") && exitCode === 0 && !guardViolation && gate.exitCode === 0) await applySession(root, state);
   return {
     exitCode: exitCode === 0 ? gate.exitCode : 1,
-    data: { session: publicSession(state), agent: state.agent, gate: gate.data, applied: parsed.has("--apply") && exitCode === 0 && gate.exitCode === 0 },
-    text: `${gate.text ?? ""}\n\nAgent exited ${exitCode}. Session: ${state.id}${parsed.has("--apply") && exitCode === 0 && gate.exitCode === 0 ? "\nPatch applied." : `\nReview workspace: ${state.workspacePath}`}`.trim(),
+    data: { session: publicSession(state), agent: state.agent, gate: gate.data, applied: parsed.has("--apply") && exitCode === 0 && !guardViolation && gate.exitCode === 0 },
+    text: `${gate.text ?? ""}\n\nAgent exited ${exitCode}. Session: ${state.id}${parsed.has("--apply") && exitCode === 0 && !guardViolation && gate.exitCode === 0 ? "\nPatch applied." : `\nReview workspace: ${state.workspacePath}`}`.trim(),
   };
 }
 
@@ -626,12 +722,61 @@ async function statusCommand(values: string[], io: CliIO): Promise<CommandResult
   const parsed = parse(values, ["--cwd", "--format", "--session"], ["--quiet"]);
   const root = await repositoryRoot(parsed.one("--cwd") ?? io.cwd);
   const store = new CliSessionStore(root);
-  const state = parsed.one("--session") ? store.load(parsed.one("--session")!) : store.loadActive();
-  const snapshot = ["applied", "discarded"].includes(state.phase)
-    ? state.gate?.result.diff ?? { patch: "", files: [], additions: 0, deletions: 0 }
-    : await (await sessionWorkspace(state)).snapshot();
-  const data = { ...publicSession(state), diff: summary(snapshot), active: store.activeId() === state.id };
+  const requested = parsed.one("--session");
+  const state = requested
+    ? store.load(requested)
+    : store.activeId()
+      ? store.loadActive()
+      : store.list()[0];
+  if (!state) return { exitCode: 0, data: { session: null }, text: "No PatchPilot sessions yet. Start one with patchpilot work \"your requirement\"." };
+  const data = await statusData(root, state, store);
   return { exitCode: 0, data, text: renderStatus(data) };
+}
+
+async function recoverCommand(values: string[], io: CliIO): Promise<CommandResult> {
+  const parsed = parse(values, ["--cwd", "--format", "--session"], ["--quiet"]);
+  const root = await repositoryRoot(parsed.one("--cwd") ?? io.cwd);
+  const store = new CliSessionStore(root);
+  let state: CliSessionState | undefined;
+  const requested = parsed.one("--session");
+  if (requested) state = store.load(requested);
+  else if (store.activeId()) state = store.loadActive();
+  else state = store.list().find((item) => ["active", "agent-failed", "gated"].includes(item.phase) && existsSync(item.workspacePath));
+  if (!state) return { exitCode: 0, data: { recovered: false }, text: "No recoverable PatchPilot session. The repository is ready for new work." };
+  if (["applied", "discarded"].includes(state.phase)) throw new CliUsageError(`Session ${state.id} is already ${state.phase} and cannot be recovered.`);
+  if (!existsSync(state.workspacePath)) throw new CliUsageError(`Session ${state.id} has no remaining workspace. Use its recovery stash manually if one is recorded.`);
+  store.setActive(state.id);
+  store.appendEvent(state.id, "session.recovered", { workspacePath: state.workspacePath });
+  const data = await statusData(root, state, store);
+  return { exitCode: 0, data: { recovered: true, ...data }, text: `Recovered session ${state.id}.\n\n${renderStatus(data)}` };
+}
+
+async function retryCommand(values: string[], io: CliIO): Promise<CommandResult> {
+  const parsed = parse(values,
+    ["--cwd", "--format", "--session", "--config", "--fail-on", "--sandbox-image"],
+    ["--quiet", "--apply", "--no-verify", "--allow-no-verification", "--require-sandbox", "--allow-image-pull", "--require-image-digest"]);
+  const root = await repositoryRoot(parsed.one("--cwd") ?? io.cwd);
+  const store = new CliSessionStore(root);
+  const state = loadSelectedSession(root, parsed.one("--session"));
+  if (state.guard?.status === "tripped" && !(await git(root, "status", "--porcelain"))) {
+    state.guard = { status: "clean", checkedAt: new Date().toISOString() };
+    store.save(state);
+    store.appendEvent(state.id, "guard.cleared", { reason: "Original repository was restored before retry." });
+  }
+  const gate = await gateActiveSession(root, state, parsed, io);
+  let applied = false;
+  if (gate.exitCode === 0 && parsed.has("--apply")) {
+    await applySession(root, state);
+    applied = true;
+  }
+  const data = await statusData(root, state, store);
+  return {
+    exitCode: gate.exitCode,
+    data: { applied, gate: gate.data, session: data },
+    text: gate.exitCode === 0
+      ? applied ? `Checks passed and the reviewed patch was applied.\n\n${renderStatus(data)}` : `Checks passed. Run patchpilot apply when ready.\n\n${renderStatus(data)}`
+      : `Still blocked. The patch remains isolated.\n\n${renderStatus(data)}`,
+  };
 }
 
 async function listCommand(values: string[], io: CliIO): Promise<CommandResult> {
@@ -640,6 +785,23 @@ async function listCommand(values: string[], io: CliIO): Promise<CommandResult> 
   const store = new CliSessionStore(root);
   const sessions = store.list().map((state) => ({ ...publicSession(state), active: store.activeId() === state.id }));
   return { exitCode: 0, data: { sessions }, text: sessions.length ? sessions.map((item) => `${item.active ? "*" : " "} ${item.id}  ${item.phase}  ${item.requirement}`).join("\n") : "No PatchPilot CLI sessions." };
+}
+
+async function auditCommand(values: string[], io: CliIO): Promise<CommandResult> {
+  const parsed = parse(values, ["--cwd", "--format", "--session"], ["--quiet"]);
+  const root = await repositoryRoot(parsed.one("--cwd") ?? io.cwd);
+  const store = new CliSessionStore(root);
+  const state = parsed.one("--session") ? store.load(parsed.one("--session")!) : store.loadActive();
+  const events = store.events(state.id);
+  return {
+    exitCode: 0,
+    data: { sessionId: state.id, events },
+    text: [
+      `PATCHPILOT AUDIT / ${state.id}`,
+      "",
+      ...events.map((event) => `${event.createdAt}  ${event.type.padEnd(24)} ${auditDetail(event.type, event.data)}`.trimEnd()),
+    ].join("\n"),
+  };
 }
 
 async function diffCommand(values: string[], io: CliIO): Promise<CommandResult> {
@@ -691,6 +853,7 @@ async function gateActiveSession(root: string, state: CliSessionState, parsed: P
   const reasons = gateReasons(result, threshold, state.contract.verificationCommands, verificationCurrent ? state.verification : [], config.gate.requireVerification && !parsed.has("--allow-no-verification"));
   const originalStatus = await git(root, "status", "--porcelain");
   if (originalStatus) reasons.push("The original repository changed during the governed session; restore or move those changes before rerunning the Gate.");
+  if (state.guard?.status === "tripped") reasons.push(`The real-time original-repository guard stopped an ungoverned write: ${state.guard.paths?.join(", ") || "unknown path"}.`);
   if (state.agent && state.agent.exitCode !== 0) reasons.push(`Wrapped Agent exited with ${state.agent.exitCode}; its patch remains quarantined.`);
   if (before.patch !== snapshot.patch && currentHash !== hash) reasons.push("Verification changed the governed patch; inspect and rerun the Gate.");
   state.gate = { passed: reasons.length === 0, threshold, patchHash: hash, reviewedAt: new Date().toISOString(), result, reasons };
@@ -916,13 +1079,77 @@ function renderSuccess(command: string, result: CommandResult, format: string, i
 }
 
 function publicSession(state: CliSessionState) {
-  return { id: state.id, phase: state.phase, requirement: state.requirement, repositoryRoot: state.repository.root, workspacePath: state.workspacePath, createdAt: state.createdAt, updatedAt: state.updatedAt, agent: state.agent, briefingPath: state.briefingPath, adopted: Boolean(state.adoption), recoveryStash: state.adoption?.stashOid, gate: state.gate ? { passed: state.gate.passed, threshold: state.gate.threshold, reviewedAt: state.gate.reviewedAt, reasons: state.gate.reasons } : undefined };
+  return { id: state.id, phase: state.phase, requirement: state.requirement, repositoryRoot: state.repository.root, workspacePath: state.workspacePath, createdAt: state.createdAt, updatedAt: state.updatedAt, agent: state.agent, guard: state.guard, briefingPath: state.briefingPath, adopted: Boolean(state.adoption), recoveryStash: state.adoption?.stashOid, gate: state.gate ? { passed: state.gate.passed, threshold: state.gate.threshold, reviewedAt: state.gate.reviewedAt, reasons: state.gate.reasons } : undefined };
 }
 
 function summary(diff: { files: unknown[]; additions: number; deletions: number }) { return { files: diff.files.length, additions: diff.additions, deletions: diff.deletions }; }
 function patchHash(patch: string): string { return createHash("sha256").update(patch).digest("hex"); }
 function renderVerification(items: VerificationEvidence[]): string { return items.length ? items.map((item) => `${item.exitCode === 0 ? "PASS" : "FAIL"} ${item.command} (${item.durationMs}ms, ${item.isolation.provider}, network=${item.isolation.network})`).join("\n") : "No verification commands configured."; }
-function renderStatus(data: ReturnType<typeof publicSession> & { diff: ReturnType<typeof summary>; active: boolean }): string { return [`Session: ${data.id}${data.active ? " (active)" : ""}`, `Phase: ${data.phase}`, `Requirement: ${data.requirement}`, `Repository: ${data.repositoryRoot}`, `Workspace: ${data.workspacePath}`, `Diff: ${data.diff.files} files, +${data.diff.additions}/-${data.diff.deletions}`, `Gate: ${data.gate ? data.gate.passed ? "PASS" : "FAIL" : "not run"}`].join("\n"); }
+type StatusData = ReturnType<typeof publicSession> & {
+  diff: ReturnType<typeof summary>;
+  active: boolean;
+  protection: { original: "clean" | "changed" | "applied" | "restored"; changedPaths: string[]; promotion: "quarantined" | "blocked" | "ready" | "applied" | "discarded" };
+  nextAction: string;
+};
+
+async function statusData(root: string, state: CliSessionState, store = new CliSessionStore(root)): Promise<StatusData> {
+  const snapshot = ["applied", "discarded"].includes(state.phase)
+    ? state.gate?.result.diff ?? { patch: "", files: [], additions: 0, deletions: 0 }
+    : await (await sessionWorkspace(state)).snapshot();
+  const changedPaths = await workingPaths(root);
+  const original = state.phase === "applied" ? "applied" : state.phase === "discarded" ? "restored" : changedPaths.length ? "changed" : "clean";
+  const promotion = state.phase === "applied" ? "applied" : state.phase === "discarded" ? "discarded" : original === "changed" || state.gate && !state.gate.passed ? "blocked" : state.gate?.passed ? "ready" : "quarantined";
+  const nextAction = state.phase === "applied"
+    ? "Review and commit the applied patch with your normal Git workflow."
+    : state.phase === "discarded"
+      ? "No action required; start a new task with patchpilot work."
+      : original === "changed"
+        ? `Move or restore unexpected original-repository changes (${changedPaths.join(", ")}), then run patchpilot retry --apply.`
+        : state.gate?.passed
+          ? "Run patchpilot apply to promote the exact reviewed patch."
+          : state.gate
+            ? "Correct the isolated patch, then run patchpilot retry --apply."
+            : "Continue work in the governed workspace, then run patchpilot retry --apply.";
+  return { ...publicSession(state), diff: summary(snapshot), active: store.activeId() === state.id, protection: { original, changedPaths, promotion }, nextAction };
+}
+
+function renderStatus(data: StatusData): string {
+  const verification = data.gate ? data.gate.passed ? "PASS" : "BLOCKED" : data.agent ? "pending Gate" : "not run";
+  const original = data.protection.original === "clean" ? "UNCHANGED" : data.protection.original === "changed" ? `CHANGED: ${data.protection.changedPaths.join(", ")}` : data.protection.original === "applied" ? "UPDATED BY PATCHPILOT" : "RESTORED / UNCHANGED";
+  return [
+    `PATCHPILOT / ${data.protection.promotion.toUpperCase()}`,
+    "",
+    `Task: ${data.requirement}`,
+    `Session: ${data.id}${data.active ? " (active)" : ""}`,
+    "",
+    "Progress",
+    "  [done] Contract locked",
+    "  [done] Isolated workspace ready",
+    `  [${data.agent ? data.agent.exitCode === 0 ? "done" : "fail" : "wait"}] Agent work`,
+    `  [${data.gate ? data.gate.passed ? "done" : "fail" : "wait"}] Verification and Gate: ${verification}`,
+    `  [${data.phase === "applied" ? "done" : data.phase === "discarded" ? "skip" : "lock"}] Promotion to original repository`,
+    "",
+    `Original repository: ${original}`,
+    `Governed patch: ${data.diff.files} files, +${data.diff.additions}/-${data.diff.deletions}`,
+    `Workspace: ${data.workspacePath}`,
+    ...(data.gate?.reasons.length ? ["", "Why blocked", ...data.gate.reasons.map((reason) => `  - ${reason}`)] : []),
+    "",
+    `Next: ${data.nextAction}`,
+  ].join("\n");
+}
+
+function auditDetail(type: string, data: Record<string, unknown>): string {
+  if (type === "hook.denied") return `${String(data.tool || "tool")}: ${String(data.reason || "denied")}`;
+  if (type === "guard.tripped") return `blocked ${Array.isArray(data.paths) ? data.paths.join(", ") : "original-repository write"}`;
+  if (type === "guard.cleared") return String(data.reason || "original repository restored");
+  if (type === "agent.completed") return `exit=${String(data.exitCode ?? "?")}`;
+  if (type === "gate.completed") return `${data.passed ? "PASS" : "BLOCKED"}${Array.isArray(data.reasons) && data.reasons.length ? `: ${data.reasons.join("; ")}` : ""}`;
+  if (type === "verification.completed") return Array.isArray(data.commands) ? `${data.commands.length} command(s)` : "verification recorded";
+  if (type === "patch.applied") return `hash=${String(data.patchHash || "unknown")}`;
+  if (type === "patch.discarded") return data.restoredAdoptedWork ? "discarded; original WIP restored" : "discarded";
+  if (type === "session.started" || type === "session.adopted" || type === "session.recovered") return String(data.workspacePath || "");
+  return "";
+}
 function unique<T>(values: T[]): T[] { return [...new Set(values)]; }
 function optionPreview(values: string[], name: string): string | undefined { const index = values.lastIndexOf(name); return index >= 0 ? values[index + 1] : undefined; }
 function severity(value: string): FindingSeverity { if (!["blocker", "high", "medium", "low", "info"].includes(value)) throw new CliUsageError(`Unsupported severity: ${value}`); return value as FindingSeverity; }
@@ -952,10 +1179,13 @@ function usage(): string {
   return `PatchPilot CLI-first code-change governance
 
 Usage:
+  patchpilot setup [--target codex|claude|all] [--force]
+  patchpilot doctor
   patchpilot work "REQUIREMENT" [--agent codex|claude|aider] [--model NAME] [--review-only]
                   [--allow GLOB] [--verify COMMAND] [--resume ID|last]
   patchpilot work "REQUIREMENT" -- <custom-agent> [args...]
   patchpilot skill install [--target codex|claude|all] [--force]
+  patchpilot hook install
   patchpilot init [--force]
   patchpilot contract create --requirement TEXT --allow GLOB [--allow GLOB ...]
                              [--symbol NAME] [--protect GLOB] [--invariant TEXT]
@@ -963,7 +1193,10 @@ Usage:
   patchpilot contract validate|show [--contract FILE]
   patchpilot begin [--contract FILE]
   patchpilot run [lifecycle options] -- <agent-command> [args...]
-  patchpilot status|diff|verify|gate|apply|discard [--session ID]
+  patchpilot status|panel|diff|verify|gate|apply|discard [--session ID]
+  patchpilot recover [--session ID]
+  patchpilot retry [--session ID] [--apply]
+  patchpilot audit [--session ID]
   patchpilot approve --rule RULE_ID --reason TEXT
   patchpilot unapprove --rule RULE_ID
   patchpilot list
@@ -981,8 +1214,9 @@ Common options:
   --sandbox-image IMAGE      Approved POSIX OCI image
 
 Lifecycle:
-  Simple:   patchpilot work "what you want changed"
-  Skill:    patchpilot skill install
+  Setup:    patchpilot setup --target codex
+  Simple:   patchpilot doctor && patchpilot work "what you want changed"
+  Recover:  patchpilot recover && patchpilot retry --apply
   contract -> begin/run -> verify -> gate -> apply|discard
 
 Exit codes:
