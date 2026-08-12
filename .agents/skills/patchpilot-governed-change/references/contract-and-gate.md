@@ -1,83 +1,106 @@
-# Change contract and Gate reference
+# PatchPilot CLI contract and Gate reference
 
-## Contract file
+## Repository configuration
 
-Use a JSON object accepted by `patchpilot inspect --contract`. Keep the user requirement separate in `--requirement`.
+`patchpilot init` creates `.patchpilot.json` and adds the runtime directory `.patchpilot/` to `.gitignore`. Commit the configuration, but never commit runtime session state.
 
-```json
-{
-  "allowedFiles": ["src/catalog/**", "tests/catalog/**"],
-  "allowedSymbols": ["filterProducts", "CatalogQuery"],
-  "protectedFiles": [".env*", ".git/**", "**/*.pem", "**/*.key", "**/*lock*"],
-  "mustNotChange": ["Keep output order", "Do not change the product shape"],
-  "budget": { "files": 4, "additions": 120, "deletions": 40 },
-  "verificationCommands": ["bun test tests/catalog.test.ts", "bun run typecheck"],
-  "approvedFiles": [],
-  "approvedSymbols": []
-}
+Important policy fields are:
+
+- `protectedFiles`: paths that remain blocked even when they match an allowed scope;
+- `budget`: maximum changed files, additions, and deletions;
+- `verificationCommands`: exact commands required before Gate can pass;
+- `gate.failOn`: minimum open severity that fails Gate;
+- `gate.requireVerification`: fail closed when evidence is absent;
+- `sandbox`: optional Docker image, digest, pull, network, and fail-closed settings.
+
+## Contract creation
+
+Create a runtime contract with repeated options:
+
+```bash
+patchpilot contract create \
+  --requirement "Add an optional minimum-price filter" \
+  --allow "src/catalog/**" \
+  --allow "tests/catalog/**" \
+  --symbol filterProducts \
+  --invariant "Keep output order" \
+  --invariant "Do not change the product shape" \
+  --verify "bun test tests/catalog.test.ts" \
+  --verify "bun run typecheck" \
+  --budget-files 4 \
+  --budget-additions 120 \
+  --budget-deletions 40
 ```
+
+Use `--output <path>` for a committed CI contract. Validate it with `patchpilot contract validate --contract <path>`.
 
 Rules:
 
-- Use repository-relative POSIX-style paths. Reject absolute paths and `..` traversal.
-- Avoid catch-all scopes such as `**/*`; list the smallest coherent directories or files.
-- Keep initial `approvedFiles` and `approvedSymbols` empty. They record later approvals, not assumed permission.
-- Include security-sensitive defaults in `protectedFiles`, then add repository-specific release, deployment, ownership, or migration paths.
-- Make `mustNotChange` observable. Prefer “keep output order” over “avoid regressions.”
-- Allow only exact executable-and-argument commands. PatchPilot rejects shell operators.
+- Use repository-relative POSIX paths; absolute paths and `..` traversal are invalid.
+- Do not use catch-all scopes such as `*`, `**`, or `**/*`.
+- Keep `approvedFiles` and `approvedSymbols` empty at creation. CLI approvals are separate, timestamped audit events.
+- Protected paths take precedence over allowed paths.
+- Use observable invariants, such as “keep output order,” rather than vague promises.
+- Verification commands are exact executable-and-argument strings. Shell operators are rejected.
 
-Validate the file:
+## Agent wrapper
+
+PatchPilot can govern any executable that edits the current repository:
 
 ```bash
-node .agents/skills/patchpilot-governed-change/scripts/validate-contract.mjs .patchpilot/contract.json
+patchpilot run --apply -- codex exec "Implement the contract"
+patchpilot run --apply -- claude -p "Implement the contract"
+patchpilot run --apply -- aider --message "Implement the contract"
 ```
 
-The script has no package dependencies. Replace `node` with `bun` when the repository standardizes on Bun.
+The wrapped process runs inside a detached worktree and receives `PATCHPILOT_SESSION_ID`, `PATCHPILOT_CONTRACT`, and `PATCHPILOT_WORKSPACE`. A non-zero agent exit, failed verification, failed Gate, or stale patch prevents apply.
+
+On platforms where an agent is installed as a script shim, invoke it through its package runner, for example `patchpilot run -- npx claude ...`.
+
+## Manual lifecycle
+
+```bash
+patchpilot begin --format json
+# Make edits only in the returned data.workspacePath.
+patchpilot diff
+patchpilot verify
+patchpilot gate --fail-on high
+patchpilot apply
+```
+
+`patchpilot status`, `list`, and `diff --session <id>` expose durable local session state. `discard` removes the isolated worktree without changing the original repository.
+
+## Pull requests and CI
+
+Use a committed, reviewed contract. `ci` deliberately refuses an implicit runtime contract:
+
+```bash
+patchpilot ci \
+  --base origin/main \
+  --head HEAD \
+  --contract .patchpilot-contract.json \
+  --format json
+```
+
+Exit code `0` means Gate passed, `1` means policy/verification/agent failure, and `2` means usage, configuration, runtime, or sandbox availability failure.
 
 ## System-isolated verification
 
-Use a host-approved POSIX OCI image containing the required runtime. Prefer a digest reference from the team's trusted registry.
+Use a trusted POSIX OCI image pinned by digest:
 
 ```bash
 patchpilot sandbox-check \
   --sandbox-image registry.example/patchpilot/bun@sha256:<64-hex-digest> \
   --require-image-digest
-```
 
-Gate a working-tree patch and fail closed if the sandbox is unavailable:
-
-```bash
-patchpilot inspect \
-  --requirement "Add an optional minimum-price filter" \
-  --contract .patchpilot/contract.json \
-  --verify "bun test tests/catalog.test.ts" \
-  --verify "bun run typecheck" \
+patchpilot gate \
+  --contract .patchpilot-contract.json \
+  --verify "bun test" \
   --sandbox-image registry.example/patchpilot/bun@sha256:<64-hex-digest> \
   --require-image-digest \
-  --require-sandbox \
-  --fail-on high
+  --require-sandbox
 ```
 
-For a pull-request range, add `--base origin/main --head HEAD`. For staged content, add `--staged` instead. Do not mix Git surfaces unless the CLI documents that combination.
+The Docker provider mounts the repository read-only at `/input`, copies it into an anonymous volume at `/workspace`, disables networking by default, uses a read-only root filesystem, drops capabilities, enables `no-new-privileges`, applies resource limits, and exposes only a small environment allowlist. The image, Docker daemon, host application, and host operating system remain trusted.
 
-The Docker provider mounts the selected repository read-only at `/input`, copies it into an anonymous volume at `/workspace`, and executes there with no network by default, a read-only root filesystem, dropped Linux capabilities, `no-new-privileges`, PID/CPU/memory limits, and a small environment allowlist. The approved container image and Docker daemon remain trusted components.
-
-## SDK enforcement
-
-Use the SDK when the agent itself must be prevented from bypassing file, symbol, or budget checks:
-
-```ts
-import { DockerVerificationSandbox, PatchPilot } from "@patchpilot/sdk";
-import { createOmpAdapter } from "@patchpilot/sdk/omp";
-
-const pilot = new PatchPilot({
-  adapter: createOmpAdapter(),
-  verificationSandbox: new DockerVerificationSandbox({
-    image: "registry.example/patchpilot/bun@sha256:<64-hex-digest>",
-    requireImageDigest: true,
-  }),
-  requireVerificationSandbox: true,
-});
-```
-
-The included OMP adapter is `controlled-write`: it does not expose built-in shell/edit/write tools during execution. Custom in-process adapters, inspectors, write guards, and tools are trusted host code and need a separate process boundary if they are not trusted.
+The CLI worktree isolates Git changes from the original repository. It does not prevent the wrapped process from reading or writing elsewhere on the host. Use an OS sandbox or container around the agent process when that threat model matters.

@@ -23,6 +23,27 @@ export async function runCommand(command: string, args: string[], cwd: string, s
   });
 }
 
+export async function runInteractiveCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  options: { signal?: AbortSignal; environment?: Record<string, string> } = {},
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const invocation = resolveInvocation(command, args);
+    const child = spawn(invocation.command, invocation.args, {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      stdio: "inherit",
+      env: { ...process.env, ...options.environment },
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve(code ?? -1));
+  });
+}
+
 function resolveInvocation(command: string, args: string[]): { command: string; args: string[] } {
   if (process.platform !== "win32" || (command !== "npm" && command !== "npx")) return { command, args };
   const lookup = spawnSync("where.exe", ["node"], { encoding: "utf8", windowsHide: true });

@@ -18,6 +18,7 @@ try {
 const errors = [];
 const warnings = [];
 if (!contract || typeof contract !== "object" || Array.isArray(contract)) errors.push("contract must be a JSON object");
+if (typeof contract?.requirement !== "string" || !contract.requirement.trim()) errors.push("requirement must be a non-empty string");
 
 const allowedFiles = stringArray("allowedFiles", { required: true });
 const protectedFiles = stringArray("protectedFiles", { required: true });
@@ -65,6 +66,7 @@ if (errors.length) {
 
 console.log(JSON.stringify({
   valid: true,
+  requirement: contract.requirement,
   allowedFiles: allowedFiles.length,
   protectedFiles: protectedFiles.length,
   invariants: mustNotChange.length,

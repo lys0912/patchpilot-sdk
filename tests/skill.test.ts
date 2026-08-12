@@ -25,6 +25,7 @@ describe("official PatchPilot skill", () => {
     const valid = resolve(root, "valid.json");
     const invalid = resolve(root, "invalid.json");
     await writeFile(valid, JSON.stringify({
+      requirement: "Add optional minimum-price filtering",
       allowedFiles: ["src/catalog/**", "tests/catalog/**"],
       allowedSymbols: ["filterProducts"],
       protectedFiles: [".env*", ".git/**", "**/*lock*"],

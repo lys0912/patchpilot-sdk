@@ -1,74 +1,91 @@
 ---
 name: patchpilot-governed-change
-description: Implement or review a small, evidence-backed code change with PatchPilot governance. Use when a user asks for a minimal or safety-critical patch, a change contract, file/symbol/budget enforcement, protected-path controls, isolated verification, PatchPilot Gate inspection, or a review-ready change narrative.
+description: Govern an implementation or review with the PatchPilot CLI. Use for minimal or safety-critical code changes, explicit file/symbol/budget constraints, protected paths, isolated verification, evidence-bound quality gates, or an auditable apply decision across Codex, Claude Code, Aider, and other coding agents.
 ---
 
 # PatchPilot Governed Change
 
-Turn a request into a narrow change contract, make only justified edits, verify repository code with explicit isolation evidence, and inspect the actual diff with PatchPilot Gate.
+Use PatchPilot as an agent-independent control plane: define a narrow contract, work in a disposable Git worktree, verify the exact patch, pass the Gate, and only then apply it to the original repository.
 
-This skill supplies a disciplined workflow. It does not itself create an operating-system boundary. Use PatchPilot's controlled-write SDK path for pre-write enforcement and its Docker verification sandbox for system isolation.
+PatchPilot constrains the repository change lifecycle. The CLI wrapper does not sandbox the wrapped agent process from the host operating system. Docker isolation applies to verification commands when configured and required.
 
-## Establish the contract
+## Prepare
 
-1. Read the repository instructions, requirement or PRD, relevant code, tests, and current Git status. Preserve unrelated user changes.
-2. State the intended behavior, non-goals, invariants, likely files and symbols, protected paths, and acceptance checks.
-3. Create a temporary JSON contract using the schema and examples in `references/contract-and-gate.md`. Do not commit the contract unless repository policy requests it.
-4. Choose the smallest credible file and line budget. Never inflate a budget merely to make the current patch pass.
-5. Validate the contract before editing:
+1. Read repository instructions, the request or PRD, relevant code and tests, and current Git status. Preserve unrelated work.
+2. Run `patchpilot --version`. If unavailable, report the installation requirement; do not silently replace PatchPilot with an informal review.
+3. Read `.patchpilot.json` if present. Run `patchpilot init` only when the user has asked to configure the repository because it creates tracked configuration and updates `.gitignore`.
+4. State the intended behavior, non-goals, invariants, allowed files or directories, protected paths, change budget, and exact verification commands.
 
-   `node <skill-dir>/scripts/validate-contract.mjs <contract.json>`
+## Create and validate the contract
 
-   Use `bun` in place of `node` when Bun is the repository's available JavaScript runtime.
+Create the narrowest credible contract:
 
-Stop for user approval if the requirement is materially ambiguous, a protected path must change, or the necessary work exceeds the confirmed contract.
+```bash
+patchpilot contract create \
+  --requirement "<observable outcome>" \
+  --allow "src/feature/**" \
+  --allow "tests/feature/**" \
+  --invariant "<behavior that must remain unchanged>" \
+  --verify "<exact test command>"
+patchpilot contract validate
+```
 
-## Choose the enforcement path
+Never use a catch-all scope, pre-fill approvals, or expand a budget merely to make an existing patch pass. Stop for user direction when the requirement is materially ambiguous, a protected path must change, or the necessary scope exceeds the confirmed contract.
 
-- For PatchPilot-run agent work, use a `controlled-write` adapter. Deny scope expansion by default and require explicit approval for each expansion.
-- For an existing local diff or edits made by the current host agent, use the contract as a working constraint and run PatchPilot Gate afterward. Be explicit that this detects violations after the edit; it does not retroactively provide pre-write enforcement.
-- Never describe an `observe-only` or post-diff workflow as prevention.
+See `references/contract-and-gate.md` for contract rules, configuration, CI, and sandbox examples.
+
+## Choose the execution path
+
+For a separate coding-agent executable, let PatchPilot own the entire lifecycle:
+
+```bash
+patchpilot run -- <agent-command> <arguments...>
+```
+
+Use `--apply` only when the user has authorized implementation and application. PatchPilot still refuses application unless the exact reviewed patch passes the Gate.
+
+When you are the active coding agent, do not recursively launch yourself. Instead:
+
+1. Run `patchpilot begin --format json`.
+2. Read `data.workspacePath` from the output.
+3. Perform every task edit in that isolated worktree, never in the original repository.
+4. Run `patchpilot diff`, `patchpilot verify`, and `patchpilot gate` from the original repository or with `--cwd` pointing to it.
+5. Run `patchpilot apply` only for an implementation request after Gate passes. For review-only work, report findings and leave the original repository unchanged.
+6. Run `patchpilot discard` when the user rejects the change or the session should be abandoned.
+
+For an already existing diff or CI, use stateless `patchpilot gate`. CI must pass an explicit committed contract and a Git surface such as `--base origin/main --head HEAD`.
 
 ## Make the change
 
-1. Edit only allowed files and, when specified, allowed symbols.
-2. Keep public behavior, APIs, dependencies, generated files, and formatting unchanged unless the requirement explicitly includes them.
-3. Add the smallest focused test that proves the requested behavior and preserves named invariants.
-4. Re-check the diff after each meaningful edit. Revert incidental churn rather than expanding the contract around it.
-5. Treat new dependencies, lockfile changes, migrations, CI files, secrets, and release configuration as separate approval boundaries.
+- Edit only allowed files and symbols.
+- Keep APIs, dependencies, generated files, formatting, and unrelated behavior unchanged unless explicitly required.
+- Add the smallest focused test that proves the requirement and named invariants.
+- Inspect the diff after meaningful edits and remove incidental churn.
+- Treat dependencies, lockfiles, migrations, CI, secrets, ownership, and release files as separate approval boundaries.
 
-## Verify with truthful isolation
+## Verify truthfully
 
-Treat repository test and build commands as untrusted code.
+Treat repository commands as untrusted code.
 
-- For an untrusted or team-controlled repository, use an approved POSIX OCI image pinned by digest, pass `--require-sandbox`, and keep Docker networking disabled. First run `patchpilot sandbox-check`.
-- If required isolation is unavailable, stop and report the missing runtime or image. Do not silently execute the command on the host.
-- Permit host verification only when the user or repository policy explicitly accepts it. Report it as `host-process`, not sandboxed.
-- Never inject host credentials, home directories, Docker sockets, package-registry tokens, or broad environment inheritance into the verification container.
+- For untrusted or team-controlled repositories, configure a host-approved OCI image pinned by digest, require the sandbox, keep networking disabled, and run `patchpilot sandbox-check` first.
+- If required isolation is unavailable, stop. Never silently fall back to host execution.
+- Host verification is acceptable only when repository policy permits it. Report its provider as `host-process`, not as a sandbox.
+- Never inject credentials, home directories, Docker sockets, package tokens, or broad host environment state into a verification container.
+- Use exact commands without shell operators, substitution, or dynamically constructed command strings.
 
-Use exact allowlisted commands. Do not use shell operators, command substitution, or dynamically constructed command strings.
+PatchPilot binds verification and Gate evidence to the patch hash. Any subsequent code change makes that evidence stale and requires verification and Gate to run again.
 
-## Inspect the real diff
+## Resolve Gate results
 
-Run PatchPilot Gate against the correct Git surface:
+Correct open findings by reducing or fixing the patch. Approval is an exception mechanism, not a bypass:
 
-- working tree for local uncommitted work;
-- `--staged` for a commit candidate;
-- `--base <ref> --head <ref>` for a branch or pull request.
-
-Pass the requirement and contract. Attach each verification command with its isolation configuration. Fail the gate at the team's chosen severity, normally `high`.
-
-Address open findings by reducing or correcting the patch. Dismiss a finding only with a concrete owner-approved reason. Re-run verification and Gate after any code change.
+- Never approve a blocker.
+- Approve a non-blocker only with a concrete owner-authorized reason: `patchpilot approve --rule <rule-id> --reason "<reason>"`.
+- Re-run verification and Gate after code changes.
+- Apply only after a passing Gate. PatchPilot compares the patch at apply time with the exact reviewed patch.
 
 ## Report evidence
 
-Finish with:
+Finish with the behavior change, changed files and symbols, contract/budget outcome, verification commands and exit results, isolation provider/network/image, Gate result, approvals and reasons, remaining risk, and actual commit or pull-request state.
 
-- behavior before and after;
-- changed files and symbols;
-- contract and budget result;
-- verification commands, exit results, and isolation provider/network/image;
-- remaining risks, unverified behavior, and open or dismissed findings;
-- Git commit or pull request status only if those actions actually succeeded.
-
-Never claim “safe,” “secure,” or “fully isolated” from passing tests alone. State the enforced boundary and its remaining trusted components.
+Never claim that passing tests makes a change “safe,” “secure,” or “fully isolated.” State the boundary that was enforced and the trusted components that remain.
