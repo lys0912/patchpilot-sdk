@@ -96,6 +96,10 @@ async function readDiff(root: string, mode: ReturnType<typeof diffMode>, include
   };
 }
 
+export function snapshotWorkingDiff(root: string, head = "HEAD"): Promise<DiffSnapshot> {
+  return readDiff(resolve(root), { args: [head], before: head, after: "", working: true }, true);
+}
+
 async function readWorkingFile(root: string, path: string): Promise<string> {
   try {
     const absolute = safeRepositoryPath(root, path);

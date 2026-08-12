@@ -44,26 +44,20 @@ try {
   await git(repository, "add", ".");
   await git(repository, "commit", "-m", "fixture");
 
-  await invoke(["init"]);
-  await git(repository, "add", ".patchpilot.json", ".gitignore");
-  await git(repository, "commit", "-m", "configure PatchPilot");
-  await invoke([
-    "contract", "create",
-    "--requirement", "Change the exported fixture value from 1 to 2.",
+  const agentProgram = "const fs=require('node:fs');fs.writeFileSync('src/value.js','export const value = 2;\\n')";
+  const run = await invoke([
+    "work", "Change the exported fixture value from 1 to 2.",
     "--allow", "src/**",
     "--invariant", "Keep the exported name unchanged.",
     "--verify", "git --version",
     "--budget-files", "1",
     "--budget-additions", "2",
     "--budget-deletions", "2",
+    "--", process.execPath, "-e", agentProgram,
   ]);
-  await invoke(["contract", "validate"]);
-
-  const agentProgram = "const fs=require('node:fs');fs.writeFileSync('src/value.js','export const value = 2;\\n')";
-  const run = await invoke(["run", "--apply", "--", process.execPath, "-e", agentProgram]);
-  const runData = run.data as { applied?: boolean; session?: { id?: string; phase?: string }; gate?: { passed?: boolean } };
+  const runData = run.data as { applied?: boolean; outcome?: string; session?: { id?: string; phase?: string }; gate?: { passed?: boolean } };
   if (!runData.applied || runData.gate?.passed !== true || !runData.session?.id) {
-    throw new Error(`Wrapped lifecycle did not apply a passing patch: ${JSON.stringify(run.data, null, 2)}`);
+    throw new Error(`One-command lifecycle did not apply a passing patch: ${JSON.stringify(run.data, null, 2)}`);
   }
   const source = await readFile(join(repository, "src", "value.js"), "utf8");
   if (source.replace(/\r\n/g, "\n") !== "export const value = 2;\n") throw new Error(`Original repository did not receive the reviewed patch: ${source}`);
@@ -75,13 +69,13 @@ try {
   }
 
   const clean = await runCommand("git", ["status", "--short"], repository);
-  const expectedChanges = new Set([" M src/value.js", "?? .patchpilot/contract.json"]);
+  const expectedChanges = new Set([" M src/value.js"]);
   const actualChanges = clean.stdout.split(/\r?\n/).filter(Boolean);
   const unexpected = actualChanges.filter((line) => !expectedChanges.has(line));
   if (unexpected.length) throw new Error(`Unexpected repository changes after apply:\n${unexpected.join("\n")}`);
   if (!actualChanges.includes(" M src/value.js")) throw new Error(`Applied source change is missing from Git status:\n${clean.stdout}`);
 
-  console.log(JSON.stringify({ passed: true, repository, sessionId: runData.session.id, lifecycle: ["init", "contract", "run", "verify", "gate", "apply", "status"] }, null, 2));
+  console.log(JSON.stringify({ passed: true, repository, sessionId: runData.session.id, lifecycle: ["work", "contract", "agent", "verify", "gate", "apply", "status"] }, null, 2));
 } finally {
   await rm(fixtureRoot, { recursive: true, force: true });
 }

@@ -1,4 +1,6 @@
 interface:
   display_name: "PatchPilot Governed Change"
-  short_description: "Govern any coding agent through PatchPilot CLI"
-  default_prompt: "Use $patchpilot-governed-change to implement this request through the PatchPilot CLI with an explicit contract, isolated worktree, evidence-bound Gate, and exact-patch apply."
+  short_description: "Govern code changes with Hook, Gate, and recovery"
+  default_prompt: "Use $patchpilot-governed-change to implement this request with PatchPilot's Hook-protected and recoverable workflow."
+policy:
+  allow_implicit_invocation: false

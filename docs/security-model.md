@@ -4,6 +4,8 @@ PatchPilot combines an agent-independent CLI change lifecycle, SDK governance co
 
 ## Enforced by the CLI lifecycle
 
+- A trusted Codex `PreToolUse` Hook denies supported write calls before execution when they target the original repository, leave the governed workspace, touch protected paths, or exceed file scope.
+- While a wrapped Agent runs, a live guard detects original-repository changes, records the paths, and terminates the wrapped process tree.
 - Every session starts from a clean original repository and uses a detached Git worktree.
 - The wrapped Agent receives the worktree path and task contract through explicit environment variables.
 - A non-zero Agent exit quarantines its patch and prevents application.
@@ -13,8 +15,12 @@ PatchPilot combines an agent-independent CLI change lifecycle, SDK governance co
 - Blocker findings cannot be approved through the CLI.
 - Apply checks the current patch hash and applies the exact reviewed patch, then checks the original HEAD and cleanliness again.
 - Stateless CI requires an explicit contract and exposes stable machine-readable output and exit codes.
+- In-progress adoption stores tracked, staged, and untracked work in a retained recovery stash before cleaning the original repository.
+- Discard restores adopted WIP before removing Agent changes; setup failures attempt the same recovery before returning.
 
-The CLI wrapper uses direct executable-and-argument process invocation rather than a shell. Its detached worktree is repository-state isolation, not host-process isolation: the Agent still has the invoking user's filesystem, network, credential, and process permissions. Put the entire Agent invocation in an operating-system or container sandbox when that threat model matters.
+Automatic contracts trade some pre-write precision for a low-friction default. They never use a repository-wide catch-all: clean repositories use detected conventional code roots, while in-progress repositories use current changed areas. Explicit team contracts and `--allow` scopes remain preferable for high-risk changes, and the post-change Gate remains authoritative.
+
+The CLI wrapper uses direct executable-and-argument process invocation rather than a shell. On Windows, guard termination kills the wrapper process tree rather than only the PowerShell bridge. Its detached worktree is repository-state isolation, not host-process isolation: the Agent still has the invoking user's filesystem, network, credential, and process permissions. The live guard is polling-based and the Codex Hook covers supported local tool paths; neither is a kernel filesystem access-control policy. Put the entire Agent invocation in an operating-system or container sandbox when that threat model matters.
 
 ## Enforced by the controlled-write OMP adapter
 
@@ -64,11 +70,12 @@ Custom tools should mutate only through the supplied governed context. An in-pro
 - Archive or replicate local JSON/JSONL audit storage when remote durability is required.
 - Implement authorization around approvals, finding dismissals, and `apply()`.
 - Make `patchpilot ci` a required merge check; local hooks and voluntary Skill instructions remain bypassable.
+- Review and trust the installed Codex Hook with `/hooks`; changed Hook definitions require renewed trust.
 - Add read isolation when agents must not see every tracked file.
 
 ## Explicit non-goals
 
-- Full host isolation of a CLI-wrapped or in-process agent, model SDK, or arbitrary host extensions.
+- Full host isolation or complete syscall-level interception of a CLI-wrapped or in-process agent, model SDK, hosted tool, or arbitrary host extension.
 - Protection from a malicious Docker daemon, kernel exploit, or compromised approved image.
 - Secret scanning, data-loss prevention, or supply-chain attestation by default.
 - Multi-tenant isolation or remote policy storage.

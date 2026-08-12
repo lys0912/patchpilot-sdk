@@ -2,6 +2,8 @@
 
 PatchPilot's Docker provider is designed for test, typecheck, lint, and build commands that execute repository-controlled code. Its goal is to keep that code away from writable host data, secrets, ambient network access, and unconstrained host resources.
 
+This boundary complements two host-side controls: the Codex `PreToolUse` Hook rejects supported ungoverned tool calls before they run, and the CLI live guard stops a wrapped Agent after detecting an original-repository mutation. Neither host-side control contains arbitrary access outside the repository, so Docker or another OS boundary is still required for hostile-Agent threat models.
+
 ## Boundary
 
 ```text

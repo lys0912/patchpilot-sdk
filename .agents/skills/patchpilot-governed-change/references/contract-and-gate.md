@@ -1,106 +1,94 @@
-# PatchPilot CLI contract and Gate reference
+# PatchPilot workflow reference
 
-## Repository configuration
-
-`patchpilot init` creates `.patchpilot.json` and adds the runtime directory `.patchpilot/` to `.gitignore`. Commit the configuration, but never commit runtime session state.
-
-Important policy fields are:
-
-- `protectedFiles`: paths that remain blocked even when they match an allowed scope;
-- `budget`: maximum changed files, additions, and deletions;
-- `verificationCommands`: exact commands required before Gate can pass;
-- `gate.failOn`: minimum open severity that fails Gate;
-- `gate.requireVerification`: fail closed when evidence is absent;
-- `sandbox`: optional Docker image, digest, pull, network, and fail-closed settings.
-
-## Contract creation
-
-Create a runtime contract with repeated options:
+## Normal user journey
 
 ```bash
-patchpilot contract create \
-  --requirement "Add an optional minimum-price filter" \
+patchpilot work "Add optional minimum-price filtering"
+```
+
+`work` performs the complete lifecycle:
+
+1. Detect clean or in-progress repository state.
+2. If dirty, create a named recovery stash including untracked files.
+3. Infer a non-catch-all contract from current changed areas or conventional code roots.
+4. Use configured verification commands, detect project scripts, or fall back to `git diff --check`.
+5. Create a detached worktree and restore adopted WIP there.
+6. Inject the complete contract into the selected Agent's prompt.
+7. Verify and Gate the resulting patch.
+8. Apply only the exact passing patch; otherwise keep it isolated.
+
+Use `--review-only` to stop after Gate. `status`, `diff`, `apply`, and `discard` manage a retained session.
+
+## Contract controls
+
+Override inference when the request needs narrower boundaries:
+
+```bash
+patchpilot work "Add minimum-price filtering" \
   --allow "src/catalog/**" \
   --allow "tests/catalog/**" \
   --symbol filterProducts \
-  --invariant "Keep output order" \
-  --invariant "Do not change the product shape" \
+  --invariant "Keep result ordering" \
   --verify "bun test tests/catalog.test.ts" \
-  --verify "bun run typecheck" \
   --budget-files 4 \
   --budget-additions 120 \
   --budget-deletions 40
 ```
 
-Use `--output <path>` for a committed CI contract. Validate it with `patchpilot contract validate --contract <path>`.
-
 Rules:
 
-- Use repository-relative POSIX paths; absolute paths and `..` traversal are invalid.
-- Do not use catch-all scopes such as `*`, `**`, or `**/*`.
-- Keep `approvedFiles` and `approvedSymbols` empty at creation. CLI approvals are separate, timestamped audit events.
-- Protected paths take precedence over allowed paths.
-- Use observable invariants, such as “keep output order,” rather than vague promises.
-- Verification commands are exact executable-and-argument strings. Shell operators are rejected.
+- Use repository-relative POSIX paths.
+- Never use `*`, `**`, or `**/*` as an allowed scope.
+- Protected paths override allowed paths.
+- Approvals start empty and are recorded only as timestamped session events.
+- Verification commands are exact executable-and-argument strings; shell operators are rejected.
+- Patch changes invalidate verification and Gate evidence.
 
-## Agent wrapper
-
-PatchPilot can govern any executable that edits the current repository:
+Use a pre-reviewed contract when required:
 
 ```bash
-patchpilot run --apply -- codex exec "Implement the contract"
-patchpilot run --apply -- claude -p "Implement the contract"
-patchpilot run --apply -- aider --message "Implement the contract"
+patchpilot work --contract .patchpilot-contract.json
 ```
 
-The wrapped process runs inside a detached worktree and receives `PATCHPILOT_SESSION_ID`, `PATCHPILOT_CONTRACT`, and `PATCHPILOT_WORKSPACE`. A non-zero agent exit, failed verification, failed Gate, or stale patch prevents apply.
+## In-progress work and recovery
 
-On platforms where an agent is installed as a script shim, invoke it through its package runner, for example `patchpilot run -- npx claude ...`.
+When `work` sees tracked, staged, or untracked changes, it moves them into a Git recovery stash and applies that stash inside the isolated worktree. The stash is retained after success as a recovery point. If the session is discarded, PatchPilot restores the original WIP before removing the worktree.
 
-## Manual lifecycle
+Do not manually pop the recovery stash while its PatchPilot session is active. If setup fails before a session becomes active, PatchPilot attempts to restore the WIP automatically and leaves the stash intact.
 
-```bash
-patchpilot begin --format json
-# Make edits only in the returned data.workspacePath.
-patchpilot diff
-patchpilot verify
-patchpilot gate --fail-on high
-patchpilot apply
-```
+## Agent profiles
 
-`patchpilot status`, `list`, and `diff --session <id>` expose durable local session state. `discard` removes the isolated worktree without changing the original repository.
+- `codex`: `codex exec --sandbox workspace-write <briefing>`
+- `claude`: `claude -p <briefing>`
+- `aider`: `aider --message <briefing>`
+- `none`: prepare a worktree and briefing for the currently active Agent or an IDE
+- custom command after `--`: receives `PATCHPILOT_SESSION_ID`, `PATCHPILOT_CONTRACT`, `PATCHPILOT_WORKSPACE`, `PATCHPILOT_BRIEFING`, and `PATCHPILOT_BRIEFING_FILE`
 
-## Pull requests and CI
-
-Use a committed, reviewed contract. `ci` deliberately refuses an implicit runtime contract:
-
-```bash
-patchpilot ci \
-  --base origin/main \
-  --head HEAD \
-  --contract .patchpilot-contract.json \
-  --format json
-```
-
-Exit code `0` means Gate passed, `1` means policy/verification/agent failure, and `2` means usage, configuration, runtime, or sandbox availability failure.
+`--resume <id>` and `--resume last` target saved non-interactive Codex exec sessions. They do not migrate a currently running desktop chat.
 
 ## System-isolated verification
 
-Use a trusted POSIX OCI image pinned by digest:
+Configure a trusted POSIX OCI image pinned by digest and fail closed:
 
 ```bash
-patchpilot sandbox-check \
-  --sandbox-image registry.example/patchpilot/bun@sha256:<64-hex-digest> \
-  --require-image-digest
-
-patchpilot gate \
-  --contract .patchpilot-contract.json \
-  --verify "bun test" \
+patchpilot work "<requirement>" \
   --sandbox-image registry.example/patchpilot/bun@sha256:<64-hex-digest> \
   --require-image-digest \
   --require-sandbox
 ```
 
-The Docker provider mounts the repository read-only at `/input`, copies it into an anonymous volume at `/workspace`, disables networking by default, uses a read-only root filesystem, drops capabilities, enables `no-new-privileges`, applies resource limits, and exposes only a small environment allowlist. The image, Docker daemon, host application, and host operating system remain trusted.
+The Docker provider uses read-only host input, an anonymous writable workspace, no network by default, a read-only root, dropped capabilities, `no-new-privileges`, resource limits, and a small environment allowlist. The Agent itself remains a host process unless separately sandboxed.
 
-The CLI worktree isolates Git changes from the original repository. It does not prevent the wrapped process from reading or writing elsewhere on the host. Use an OS sandbox or container around the agent process when that threat model matters.
+## CI
+
+Commit a reviewed contract and make this a required branch check:
+
+```bash
+patchpilot ci \
+  --contract .patchpilot-contract.json \
+  --base origin/main \
+  --head HEAD \
+  --format json
+```
+
+Exit `0` means pass, `1` means Agent/verification/policy failure, and `2` means usage/configuration/runtime/sandbox failure.

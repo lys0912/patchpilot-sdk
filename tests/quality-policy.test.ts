@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { deterministicFindings } from "../src/policy.js";
+import { analyzeChanges } from "../src/analysis.js";
 import type { ChangeContract, DiffSnapshot } from "../src/types.js";
 
 const contract: ChangeContract = {
@@ -67,4 +68,52 @@ test("flags lockfiles and dependency-section changes", () => {
 
   expect(deterministicFindings(manifest, contract).find((item) => item.ruleId === "dependency.changed")?.evidence[0]).toContain("dependency section");
   expect(deterministicFindings(lock, contract).find((item) => item.ruleId === "dependency.changed")?.evidence[0]).toContain("Lockfile bun.lock");
+});
+
+test("blocks broad rewrites of existing test fixture literals", () => {
+  const diff = {
+    patch: [
+      "diff --git a/test.js b/test.js",
+      "--- a/test.js",
+      "+++ b/test.js",
+      "@@ -1,4 +1,4 @@",
+      "-queue.enqueue('🦄');",
+      "-queue.enqueue('🌈');",
+      "-expect(queue.dequeue()).toBe('❤️');",
+      "+queue.enqueue('a');",
+      "+queue.enqueue('b');",
+      "+expect(queue.dequeue()).toBe('c');",
+    ].join("\n"),
+    files: [{ path: "test.js", additions: 3, deletions: 3, status: "modified" as const }],
+    additions: 3,
+    deletions: 3,
+  };
+
+  const findings = deterministicFindings(diff, contract);
+  expect(findings.some((item) => item.ruleId === "quality.test-fixture-churn" && item.severity === "high")).toBe(true);
+});
+
+test("accepts an API signature explicitly written in the requirement", async () => {
+  const before = "export function slugify(value) { return value; }\n";
+  const after = "export function slugify(value, maxLength) { return value.slice(0, maxLength); }\n";
+  const explicitContract: ChangeContract = {
+    ...contract,
+    requirement: "Add optional maxLength to slugify(value, maxLength)",
+    allowedFiles: ["slugify.js"],
+  };
+  const result = await analyzeChanges({
+    diff: {
+      patch: "diff --git a/slugify.js b/slugify.js\n--- a/slugify.js\n+++ b/slugify.js\n",
+      files: [{ path: "slugify.js", additions: 1, deletions: 1, status: "modified" }],
+      additions: 1,
+      deletions: 1,
+    },
+    contract: explicitContract,
+    changes: new Map(),
+    verification: [],
+    readBefore: async () => before,
+    readAfter: async () => after,
+  });
+
+  expect(result.findings.some((item) => item.ruleId === "api.signature")).toBe(false);
 });
