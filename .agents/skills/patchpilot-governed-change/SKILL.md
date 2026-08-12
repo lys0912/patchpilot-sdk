@@ -9,7 +9,7 @@ Use the simple path by default. PatchPilot handles clean repositories and existi
 
 PatchPilot's Codex Hook can deny supported tool calls before they execute. The CLI guard stops a wrapped Agent when the original repository changes. These controls do not form an operating-system sandbox; Docker isolation covers verification only when configured.
 
-If `patchpilot` is unavailable, stop before changing code and tell the user to install `@patchpilot/sdk`. Do not emulate the Gate. Recommend `patchpilot setup --target codex --force`, then `patchpilot doctor`; the user must trust the installed Codex Hook in `/hooks`.
+If `patchpilot` is unavailable, stop before changing code and tell the user to install `patchpilot-sdk`. Do not emulate the Gate. Recommend `patchpilot setup --target codex --force`, then `patchpilot doctor`; the user must trust the installed Codex Hook in `/hooks`.
 
 If the current prompt already says that you are inside a PatchPilot governed worktree, or provides `PATCHPILOT_SESSION_ID` or a PatchPilot contract briefing, do not start another PatchPilot session. Implement the supplied contract directly in the current worktree and return control to the parent CLI.
 

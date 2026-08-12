@@ -13,7 +13,7 @@ PatchPilot detects whether the repository is clean or already has work in progre
 ## Install
 
 ```bash
-npm install --global @patchpilot/sdk
+npm install --global patchpilot-sdk
 patchpilot --version
 patchpilot skill install
 ```
@@ -161,8 +161,8 @@ See [CLI reference](docs/cli.md), [security model](docs/security-model.md), [sys
 `contract`, `begin`, `run`, `verify`, `gate`, `apply`, and `discard` remain available for custom orchestration. `inspect` and `explain` review existing working, staged, or ref-to-ref diffs. The TypeScript SDK and controlled-write OMP adapter remain available for hosts that need pre-write tool enforcement.
 
 ```ts
-import { PatchPilot } from "@patchpilot/sdk";
-import { createOmpAdapter } from "@patchpilot/sdk/omp";
+import { PatchPilot } from "patchpilot-sdk";
+import { createOmpAdapter } from "patchpilot-sdk/omp";
 
 const task = await new PatchPilot({ adapter: createOmpAdapter() }).createTask({
   cwd: "/path/to/repository",

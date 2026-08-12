@@ -7,7 +7,7 @@ PatchPilot 为 Codex、Claude Code、Aider 和其他编程 Agent 提供代码变
 ## 安装
 
 ```bash
-npm install --global @patchpilot/sdk
+npm install --global patchpilot-sdk
 patchpilot setup --target codex
 ```
 

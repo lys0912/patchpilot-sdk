@@ -1,10 +1,21 @@
 {
-  "name": "@patchpilot/sdk",
+  "name": "patchpilot-sdk",
   "version": "0.6.0",
   "description": "Agent-independent CLI and SDK for governed, explainable code changes",
   "type": "module",
   "engines": {"node": ">=20"},
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lys0912/patchpilot-sdk.git"
+  },
+  "homepage": "https://github.com/lys0912/patchpilot-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/lys0912/patchpilot-sdk/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {

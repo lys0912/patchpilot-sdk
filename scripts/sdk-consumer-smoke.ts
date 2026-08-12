@@ -6,4 +6,4 @@ validateAdapterManifest(adapter.manifest);
 const pilot = new PatchPilot({ adapter });
 
 if (!(pilot instanceof PatchPilot)) throw new Error("Built package entry point is not consumable.");
-console.log(JSON.stringify({ passed: true, package: "@patchpilot/sdk", adapter: adapter.manifest.id, exports: ["PatchPilot", "validateAdapterManifest", "createOmpAdapter"] }));
+console.log(JSON.stringify({ passed: true, package: "patchpilot-sdk", adapter: adapter.manifest.id, exports: ["PatchPilot", "validateAdapterManifest", "createOmpAdapter"] }));
