@@ -9,6 +9,10 @@ Use the simple path by default. PatchPilot automatically handles clean repositor
 
 PatchPilot isolates repository changes. It does not sandbox the Agent process from the host OS. Docker isolation covers verification only when configured.
 
+If the `patchpilot` command is unavailable, stop before changing code and tell the user to install `@patchpilot/sdk`. Do not emulate the Gate manually. The user can install or refresh this Skill with `patchpilot skill install --force`.
+
+If the current prompt already says that you are inside a PatchPilot governed worktree, or provides `PATCHPILOT_SESSION_ID` / a PatchPilot contract briefing, do not start another PatchPilot session. Implement the supplied contract directly in the current worktree and return control to the parent CLI.
+
 ## When you are the active Agent
 
 Do not launch another copy of yourself. Run:
@@ -19,12 +23,20 @@ patchpilot work "<the user's observable requirement>" --agent none --format json
 
 Add `--allow`, `--invariant`, or `--verify` only when repository policy or the request requires a narrower or stronger contract. Read `data.session.workspacePath` and `data.briefingPath`. Perform every task edit in that workspace, following the generated briefing.
 
+Use exactly the workspace returned by PatchPilot. Never copy, clone, mirror, or reinitialize the repository yourself. PatchPilot owns its worktree or clone fallback. If that workspace cannot be edited, stop and report the error.
+
+Record `git status --porcelain` in the original repository immediately after `work` returns. Before Gate and again before Apply, verify the original repository still has exactly that status. If it changed—including a cache, package store, lockfile, mirror, or temporary directory—stop and report a governance violation. Never copy files from the governed workspace into the original repository; only `patchpilot apply` may promote them.
+
+Do not install packages or create a new lockfile merely to run verification. Use the contract's existing verification commands. If required dependencies are missing, stop with the session isolated and report the missing prerequisite.
+
 Then run from the original repository:
 
 ```bash
 patchpilot gate
 patchpilot apply
 ```
+
+If Gate reports an intentional API-signature concern that is not already covered by the explicit requirement, keep the patch isolated and report it. Do not invent a bypass, approve a blocker, or create wrapper scripts outside the repository.
 
 For a review-only request, stop after Gate. If the user rejects the result, run `patchpilot discard`; when the session adopted existing work, discard restores the user's original WIP and removes only Agent changes.
 

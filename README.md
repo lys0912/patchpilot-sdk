@@ -15,9 +15,12 @@ PatchPilot detects whether the repository is clean or already has work in progre
 ```bash
 npm install --global @patchpilot/sdk
 patchpilot --version
+patchpilot skill install
 ```
 
-Or pin it in a project and use `npx patchpilot`.
+`patchpilot skill install` installs `$patchpilot-governed-change` into the user-level discovery directories for both Codex (`~/.agents/skills`) and Claude Code (`~/.claude/skills`). Use `--target codex` or `--target claude` to install only one copy, and `--force` to replace an older installed version. Or pin the CLI in a project and use `npx patchpilot`.
+
+Invoke the Skill explicitly as `$patchpilot-governed-change` in Codex or `/patchpilot-governed-change` in Claude Code. Explicit invocation prevents a child Agent already launched by `patchpilot work` from recursively starting another governed session.
 
 ## Start new work
 
@@ -54,6 +57,8 @@ When tracked, staged, or untracked changes exist, PatchPilot:
 5. gates the complete final patch;
 6. retains the stash as a recovery point.
 
+The inferred scope includes safe companion areas needed to finish the change: for example, a WIP under `src/**` also discovers existing test and documentation roots, while a root-level library file discovers exact root-level implementation, type, test, and documentation files. Budgets and protected paths still apply.
+
 If a retained session is rejected:
 
 ```bash
@@ -69,9 +74,11 @@ patchpilot work "Fix the checkout race" --agent claude
 patchpilot work "Fix the checkout race" --agent aider
 patchpilot work "Continue the previous task" --resume <codex-exec-session-id>
 patchpilot work "Continue the previous task" --resume last
+patchpilot work "Continue the previous task" --model gpt-5.4
 ```
 
 Codex resume targets saved non-interactive `codex exec` sessions; it does not migrate a currently running desktop chat.
+Use `--model` when the Agent's configured default is unavailable or incompatible with its installed CLI. PatchPilot does not silently switch models. For Codex, the complete briefing is delivered through standard input instead of the process command line, preserving multiline contracts and keeping the requirement out of process listings.
 
 For a custom executable:
 
@@ -106,7 +113,9 @@ patchpilot work "Add minimum-price filtering" \
   --budget-deletions 40
 ```
 
-Project verification scripts are detected automatically. If none exist, `git diff --check` supplies a minimal structural check; teams should configure meaningful tests in `.patchpilot.json`.
+Project verification scripts and their declared or locked package manager are detected automatically for npm, pnpm, Yarn, and Bun. If no manager is declared, PatchPilot chooses an available executable. If no scripts exist, `git diff --check` supplies a minimal structural check; teams should configure meaningful tests in `.patchpilot.json`.
+
+PatchPilot checks that the selected Agent executable exists before moving WIP. On Windows, named and custom Agents are launched through a parameter-safe PowerShell bridge so Microsoft Store app aliases and `.cmd` shims work without interpolating the requirement into shell source.
 
 ## Team policy and CI
 

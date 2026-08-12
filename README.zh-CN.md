@@ -15,9 +15,12 @@ PatchPilot 会自动判断仓库是干净状态还是已经开发到一半，生
 ```bash
 npm install --global @patchpilot/sdk
 patchpilot --version
+patchpilot skill install
 ```
 
-也可以作为项目开发依赖安装，并通过 `npx patchpilot` 使用。
+`patchpilot skill install` 会同时安装 Codex 用户级 Skill（`~/.agents/skills`）和 Claude Code 用户级 Skill（`~/.claude/skills`）。只安装一个平台时使用 `--target codex` 或 `--target claude`；更新旧版本时显式使用 `--force`。也可以把 CLI 作为项目开发依赖安装，并通过 `npx patchpilot` 使用。
+
+在 Codex 中显式使用 `$patchpilot-governed-change`，在 Claude Code 中使用 `/patchpilot-governed-change`。显式调用可以防止已经由 `patchpilot work` 启动的子 Agent 再递归创建一层治理会话。
 
 ## 开始一个新任务
 
@@ -54,6 +57,8 @@ patchpilot work "继续完成订单分页功能"
 5. 对完整最终补丁执行验证和 Gate；
 6. 保留恢复 stash，避免成果丢失。
 
+自动范围不会只盯着已经改过的一个文件：`src/**` 中的 WIP 会补充仓库已有的测试和文档目录；根目录小型库的实现文件会补充精确的类型、测试和说明文件。保护路径和修改预算仍然生效。
+
 如果不接受隔离会话中的结果：
 
 ```bash
@@ -69,9 +74,11 @@ patchpilot work "修复结算竞态" --agent claude
 patchpilot work "修复结算竞态" --agent aider
 patchpilot work "继续上一个任务" --resume <codex-exec-session-id>
 patchpilot work "继续上一个任务" --resume last
+patchpilot work "继续上一个任务" --model gpt-5.4
 ```
 
 Codex 的 `--resume` 面向已经保存的非交互 `codex exec` 会话，不能迁移一个当前正在运行的桌面对话。
+当 Agent 默认模型不可用或与已安装 CLI 不兼容时，可以显式使用 `--model`；PatchPilot 不会擅自切换模型。Codex 的完整 briefing 通过标准输入传输，不进入进程命令行，从而可靠保留多行契约并减少需求内容暴露。
 
 自定义 Agent：
 
@@ -106,7 +113,9 @@ patchpilot work "增加最低价格筛选" \
   --budget-deletions 40
 ```
 
-PatchPilot 会自动发现项目验证脚本。如果项目没有脚本，会使用 `git diff --check` 作为最低限度的结构检查；团队项目仍应在 `.patchpilot.json` 中配置真正的测试与类型检查。
+PatchPilot 会自动发现项目验证脚本，并根据 `packageManager`、锁文件或当前可用命令选择 npm、pnpm、Yarn 或 Bun。如果项目没有脚本，会使用 `git diff --check` 作为最低限度的结构检查；团队项目仍应在 `.patchpilot.json` 中配置真正的测试与类型检查。
+
+PatchPilot 会在移动 WIP 前确认 Agent 命令存在。Windows 下通过参数安全的 PowerShell 启动桥兼容 Microsoft Store 应用别名和 `.cmd` 命令，不会把用户需求拼接为 Shell 脚本。
 
 ## 团队策略与 CI
 

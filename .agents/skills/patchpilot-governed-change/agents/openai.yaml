@@ -2,3 +2,5 @@ interface:
   display_name: "PatchPilot Governed Change"
   short_description: "Safely implement or continue work with PatchPilot"
   default_prompt: "Use $patchpilot-governed-change to implement or continue this request with PatchPilot's seamless governed workflow."
+policy:
+  allow_implicit_invocation: false

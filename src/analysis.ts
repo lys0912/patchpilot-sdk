@@ -137,7 +137,7 @@ export async function analyzeChanges(input: ChangeAnalysisInput): Promise<Change
 
     for (const symbol of modified.filter((item) => item.exported)) {
       const previous = beforeByName.get(symbolKey(symbol));
-      if (previous && previous.signature !== symbol.signature) {
+      if (previous && previous.signature !== symbol.signature && !requirementNamesSignature(input.contract.requirement, symbol.name)) {
         findings.push(finding(
           "api.signature", "high", "api", "A public API signature changed",
           `${symbol.name} has a different exported signature.`, [`${previous.signature} -> ${symbol.signature}`],
@@ -185,6 +185,11 @@ export async function analyzeChanges(input: ChangeAnalysisInput): Promise<Change
       attributedFiles: input.diff.files.filter((file) => input.changes.has(file.path)).length,
     },
   };
+}
+
+function requirementNamesSignature(requirement: string, symbol: string): boolean {
+  const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^A-Za-z0-9_$])${escaped}\\s*\\(`).test(requirement);
 }
 
 export function changedSymbols(before: string, after: string, path: string): SymbolChange[] {

@@ -14,21 +14,28 @@ Examples:
 patchpilot work "Add order pagination"
 patchpilot work "Continue the current implementation" --review-only
 patchpilot work "Fix checkout" --agent claude
+patchpilot work "Fix checkout" --model gpt-5.4
 patchpilot work "Continue the saved task" --resume <codex-exec-session-id>
 patchpilot work "Fix checkout" -- custom-agent --flag value
 ```
 
 Agent profiles are `codex` (default), `claude`, `aider`, and `none`. `none` creates the governed workspace and briefing without launching a child Agent, which is the correct mode for an Agent or IDE already handling the task.
 
-For named profiles, PatchPilot injects the complete JSON contract into the Agent prompt. Custom commands receive the briefing and paths through `PATCHPILOT_BRIEFING`, `PATCHPILOT_BRIEFING_FILE`, `PATCHPILOT_CONTRACT`, `PATCHPILOT_SESSION_ID`, and `PATCHPILOT_WORKSPACE`.
+PatchPilot checks the selected executable before it stashes or moves existing work. Windows Agent processes use a parameter-array PowerShell launch bridge so Microsoft Store aliases and `.cmd` shims are supported without embedding the user requirement in shell source.
+
+For named profiles, PatchPilot injects the complete JSON contract into the Agent prompt. Codex receives it through standard input so multiline content is not subject to Windows command-line parsing or exposed in process listings. `--model NAME` explicitly selects a named Agent model; PatchPilot never silently substitutes one. Custom commands receive the briefing and paths through `PATCHPILOT_BRIEFING`, `PATCHPILOT_BRIEFING_FILE`, `PATCHPILOT_CONTRACT`, `PATCHPILOT_SESSION_ID`, and `PATCHPILOT_WORKSPACE`.
 
 `work` applies a passing patch by default. `--review-only` retains it for `diff`, `apply`, or `discard`.
 
 ### Automatic scope and verification
 
-For a clean repository, PatchPilot infers non-catch-all scopes from conventional roots such as `src`, `tests`, `app`, `packages`, `lib`, `cmd`, and `internal`. For a dirty repository, it starts from the currently changed areas. Explicit repeated `--allow` values override inference.
+For a clean repository, PatchPilot infers non-catch-all scopes from conventional roots such as `src`, `tests`, `app`, `packages`, `lib`, `cmd`, and `internal`. Small root-level libraries receive exact source, type, test, and documentation file scopes instead of invalid file-as-directory globs. For a dirty repository, PatchPilot starts from the changed areas and adds existing safe companions needed to finish the change, such as tests/docs for source WIP or root-level types/tests/docs for a root implementation file. Explicit repeated `--allow` values override inference.
 
-Verification uses repeated `--verify` values, then configured commands, then detected package scripts. When none exist, it falls back to `git diff --check` as a minimal structural check; this is not a substitute for project tests.
+Verification uses repeated `--verify` values, then configured commands, then detected package scripts. Package-manager selection respects `packageManager` and Bun, pnpm, Yarn, or npm lockfiles; otherwise it selects an available executable. When no scripts exist, it falls back to `git diff --check` as a minimal structural check; this is not a substitute for project tests.
+
+### `patchpilot skill install`
+
+Installs the bundled `$patchpilot-governed-change` Skill at user scope. The default `--target all` writes both `~/.agents/skills/patchpilot-governed-change` for Codex and `~/.claude/skills/patchpilot-governed-change` for Claude Code. Select one with `--target codex` or `--target claude`. Existing copies are preserved unless `--force` is explicit.
 
 ### In-progress adoption
 
@@ -114,7 +121,7 @@ Only non-blocker review findings can be approved. Approving a rule invalidates t
 - `--require-image-digest`
 - `--allow-image-pull`
 
-`work` additionally accepts `--agent`, `--resume`, `--review-only`, repeated contract controls (`--allow`, `--symbol`, `--protect`, `--invariant`, `--verify`), and budget overrides.
+`work` additionally accepts `--agent`, `--model`, `--resume`, `--review-only`, repeated contract controls (`--allow`, `--symbol`, `--protect`, `--invariant`, `--verify`), and budget overrides.
 
 ## Machine-readable output
 

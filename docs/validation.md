@@ -43,16 +43,37 @@ PatchPilot has deterministic CLI/SDK tests, black-box CLI validation, an optiona
 - exact WIP restoration when an adopted session is discarded;
 - Codex exec continuation argument construction and review-only retention;
 - runtime bootstrapping through Git's local exclude without creating tracked configuration.
+- safe companion-scope inference for conventional and root-level projects;
+- npm, pnpm, Yarn, and Bun verification-runner selection;
+- Agent executable preflight before WIP is moved;
+- parameter-safe Windows launch construction for Store aliases and `.cmd` shims;
+- standard-input Codex briefing delivery and explicit model selection;
+- bundled Skill installation into Codex and Claude user-level discovery directories.
+- high-severity detection of broad, unrelated test-fixture literal rewrites.
 
 ## Build checks
 
 `bun run check` runs strict TypeScript, the complete test suite, declaration/JavaScript compilation, and the real CLI black-box fixture.
+
+`bun run e2e:package` creates the actual package tarball in a temporary directory, extracts it away from repository dependencies, asserts that the bundled CLI has no runtime `arktype` import, and executes its version command from the unrelated directory. This catches global-install dependency-hoisting failures that source-tree tests cannot reveal.
 
 ## Real CLI end to end
 
 `bun run e2e:cli` builds the published entry point and invokes `dist/cli.js` as an external process. It creates a clean temporary repository and exercises one-command `work`, automatic contract creation, a wrapped external process, verification, Gate, exact-patch apply, and historical status. It checks the JSON protocol, process exit codes, original-repository result, durable terminal session, and unexpected changes before removing the fixture.
 
 This test is deterministic and does not require an Agent account or network access.
+
+## Live installed-Agent acceptance
+
+Release acceptance also installs the packed `.tgz` through the user's global package runner, installs the bundled Skill at user scope, clones an unrelated public Git project, establishes its original test baseline, creates realistic in-progress work, and lets an authenticated external Agent continue the task through `patchpilot work`. The acceptance checks WIP recovery, inferred scope, prompt contract injection, project-native verification, Gate evidence, exact-patch application, and the final repository tests. A second run explicitly invokes the globally installed Skill from Codex to cover active-Agent mode.
+
+The 2026-08-12 Windows acceptance used `codex-cli 0.142.5` with `gpt-5.4` against a fresh clone of `sindresorhus/yocto-queue`. PatchPilot adopted an in-progress `dequeueMany` change, launched the real authenticated Codex process, applied only the passing reviewed patch, and the project's native `npm test` completed with 11 passing tests. Review of the real patch also exposed unrelated rewrites of existing test literals; that finding produced the new high-severity `quality.test-fixture-churn` rule, after which the unrelated fixture churn was removed and the five intended files still passed all 11 tests.
+
+The global Skill was then installed into both the Codex and Claude user discovery directories and explicitly invoked from Codex in a separate clean Node project. Codex created a package-manager store in the original project and dependency artifacts in the governed workspace despite the Skill instructions. PatchPilot did not apply the patch: the Gate reported protected-file, dependency-graph, stale-verification, and original-repository-change failures. The session was discarded and the original project returned to a clean state with its baseline test passing. This failure-closed result directly added tool-level original-repository dirtiness detection, direct execution of safe existing package scripts, stronger no-install/no-mirror Skill rules, and local-clone fallback for Windows worktree ownership failures.
+
+Claude Code was not installed on that machine, so its user-level Skill layout and CLI profile are covered structurally but a live authenticated Claude execution is not claimed. The Codex default configured model was not supported by the installed older CLI; acceptance therefore used the explicit `--model gpt-5.4` passthrough rather than silently substituting a model.
+
+This live acceptance is environment-dependent and is reported separately from deterministic CI. An unavailable Agent is recorded as not covered, never as a pass.
 
 ## Real OMP end to end
 

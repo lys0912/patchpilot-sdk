@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export interface CommandResult {
   exitCode: number;
@@ -10,8 +11,9 @@ export interface CommandResult {
 
 export async function runCommand(command: string, args: string[], cwd: string, signal?: AbortSignal): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
-    const invocation = resolveInvocation(command, args);
-    const child = spawn(invocation.command, invocation.args, { cwd, shell: false, windowsHide: true, signal });
+    const safeArgs = process.platform === "win32" && command === "git" ? ["-c", `safe.directory=${resolvePath(cwd)}`, ...args] : args;
+    const invocation = resolveInvocation(command, safeArgs);
+    const child = spawn(invocation.command, invocation.args, { cwd, shell: false, windowsHide: true, signal, env: { ...process.env, ...invocation.environment } });
     let stdout = "";
     let stderr = "";
     child.stdout?.setEncoding("utf8");
@@ -27,36 +29,60 @@ export async function runInteractiveCommand(
   command: string,
   args: string[],
   cwd: string,
-  options: { signal?: AbortSignal; environment?: Record<string, string> } = {},
+  options: { signal?: AbortSignal; environment?: Record<string, string>; input?: string } = {},
 ): Promise<number> {
   return new Promise((resolve, reject) => {
-    const invocation = resolveInvocation(command, args);
+    const invocation = resolveInteractiveInvocation(command, args);
     const child = spawn(invocation.command, invocation.args, {
       cwd,
       shell: false,
       windowsHide: true,
-      stdio: "inherit",
-      env: { ...process.env, ...options.environment },
+      stdio: options.input === undefined ? "inherit" : ["pipe", "inherit", "inherit"],
+      env: { ...process.env, ...options.environment, ...invocation.environment },
       ...(options.signal ? { signal: options.signal } : {}),
     });
+    if (options.input !== undefined) child.stdin?.end(options.input);
     child.on("error", reject);
     child.on("close", (code) => resolve(code ?? -1));
   });
 }
 
-function resolveInvocation(command: string, args: string[]): { command: string; args: string[] } {
+export function resolveInteractiveInvocation(command: string, args: string[], platform = process.platform): { command: string; args: string[]; environment?: Record<string, string> } {
+  if (platform !== "win32") return resolveInvocation(command, args);
+
+  // Microsoft Store app aliases (including Codex) and npm-installed .cmd shims
+  // cannot always be launched directly by Node on Windows. PowerShell resolves
+  // both forms. The executable and every argument stay in $args so requirements
+  // containing shell metacharacters are never interpolated as script text.
+  return {
+    command: "powershell.exe",
+    args: [
+      "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+      resolvePath(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "windows-agent-bridge.ps1"),
+    ],
+    environment: {
+      PATCHPILOT_WINDOWS_AGENT_INVOCATION: Buffer.from(JSON.stringify({ command, arguments: args }), "utf8").toString("base64"),
+    },
+  };
+}
+
+export function commandAvailable(command: string, cwd = process.cwd(), platform = process.platform): boolean {
+  if (command.includes("/") || command.includes("\\")) return existsSync(command);
+  const lookup = platform === "win32"
+    ? spawnSync("where.exe", [command], { cwd, encoding: "utf8", windowsHide: true })
+    : spawnSync("which", [command], { cwd, encoding: "utf8", windowsHide: true });
+  return lookup.status === 0 && Boolean(lookup.stdout.trim());
+}
+
+function resolveInvocation(command: string, args: string[]): { command: string; args: string[]; environment?: Record<string, string> } {
   if (process.platform !== "win32" || (command !== "npm" && command !== "npx")) return { command, args };
-  const lookup = spawnSync("where.exe", ["node"], { encoding: "utf8", windowsHide: true });
-  const node = lookup.status === 0 ? lookup.stdout.split(/\r?\n/).find(Boolean) : undefined;
-  if (!node) throw new Error(`Cannot locate node.exe required to run ${command} safely.`);
-  const cli = join(dirname(node), "node_modules", "npm", "bin", command === "npm" ? "npm-cli.js" : "npx-cli.js");
-  if (!existsSync(cli)) throw new Error(`Cannot locate the ${command} CLI at ${cli}.`);
-  return { command: node, args: [cli, ...args] };
+  return resolveInteractiveInvocation(command, args, "win32");
 }
 
 export async function runCommandWithInput(command: string, args: string[], cwd: string, input: string): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const safeArgs = process.platform === "win32" && command === "git" ? ["-c", `safe.directory=${resolvePath(cwd)}`, ...args] : args;
+    const child = spawn(command, safeArgs, { cwd, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");

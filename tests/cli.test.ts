@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { runCli, type CliIO } from "../src/cli-app.js";
-import { git } from "../src/process.js";
+import { installBundledSkill, runCli, type CliIO } from "../src/cli-app.js";
+import { git, resolveInteractiveInvocation } from "../src/process.js";
 import { createFixture, removeFixture } from "./helpers.js";
 
 const fixtures: string[] = [];
@@ -15,21 +15,25 @@ interface Harness {
   stdout: string[];
   stderr: string[];
   setAgent(run: CliIO["runAgent"]): void;
+  setAgentAvailable(check: NonNullable<CliIO["agentAvailable"]>): void;
 }
 
 function harness(cwd: string): Harness {
   const stdout: string[] = [];
   const stderr: string[] = [];
   let agent: CliIO["runAgent"] = async () => 0;
+  let agentAvailable: NonNullable<CliIO["agentAvailable"]> | undefined;
   return {
     stdout,
     stderr,
     setAgent(run) { agent = run; },
+    setAgentAvailable(check) { agentAvailable = check; },
     io: {
       cwd,
       stdout(value) { stdout.push(value); },
       stderr(value) { stderr.push(value); },
-      runAgent(command, args, workdir, environment) { return agent(command, args, workdir, environment); },
+      runAgent(command, args, workdir, environment, input) { return agent(command, args, workdir, environment, input); },
+      agentAvailable(command, workdir) { return agentAvailable ? agentAvailable(command, workdir) : true; },
     },
   };
 }
@@ -65,9 +69,9 @@ describe("CLI-first lifecycle", () => {
     const root = await createFixture("cli-work-simple");
     fixtures.push(root);
     const cli = harness(root);
-    const calls: Array<{ command: string; args: string[]; environment: Record<string, string> }> = [];
-    cli.setAgent(async (command, args, cwd, environment) => {
-      calls.push({ command, args, environment });
+    const calls: Array<{ command: string; args: string[]; environment: Record<string, string>; input?: string }> = [];
+    cli.setAgent(async (command, args, cwd, environment, input) => {
+      calls.push({ command, args, environment, ...(input === undefined ? {} : { input }) });
       const path = join(cwd, "src", "catalog.js");
       const source = await readFile(path, "utf8");
       await writeFile(path, source.replace("price <= max", "price < max"), "utf8");
@@ -81,8 +85,9 @@ describe("CLI-first lifecycle", () => {
     expect(result.data.contract.allowedFiles).toEqual(["src/**", "tests/**"]);
     expect(calls[0]?.command).toBe("codex");
     expect(calls[0]?.args.slice(0, 3)).toEqual(["exec", "--sandbox", "workspace-write"]);
-    expect(calls[0]?.args.at(-1)).toContain('"requirement": "Use an exclusive maximum price"');
-    expect(calls[0]?.args.at(-1)).toContain('"allowedFiles"');
+    expect(calls[0]?.args.at(-1)).toBe("-");
+    expect(calls[0]?.input).toContain('"requirement": "Use an exclusive maximum price"');
+    expect(calls[0]?.input).toContain('"allowedFiles"');
     expect(calls[0]?.environment.PATCHPILOT_BRIEFING).toContain("PATCHPILOT CHANGE CONTRACT");
     expect(await readFile(join(root, "src", "catalog.js"), "utf8")).toContain("price < max");
     expect(await runCli(["status", "--format", "json"], cli.io)).toBe(2);
@@ -110,7 +115,7 @@ describe("CLI-first lifecycle", () => {
     expect(result.data.applied).toBe(true);
     expect(result.data.adopted).toBe(true);
     expect(result.data.recoveryStash).toHaveLength(40);
-    expect(result.data.contract.allowedFiles).toEqual(["src/**"]);
+    expect(result.data.contract.allowedFiles).toEqual(["src/**", "tests/**"]);
     expect(await readFile(sourcePath, "utf8")).toContain("price !== max");
     expect(await git(root, "stash", "list")).toContain("patchpilot recovery");
   });
@@ -140,18 +145,19 @@ describe("CLI-first lifecycle", () => {
     const root = await createFixture("cli-work-resume");
     fixtures.push(root);
     const cli = harness(root);
-    let invocation: { args: string[]; briefingFile?: string } | undefined;
-    cli.setAgent(async (_command, args, cwd, environment) => {
-      invocation = { args, briefingFile: environment.PATCHPILOT_BRIEFING_FILE };
+    let invocation: { args: string[]; briefingFile?: string; input?: string } | undefined;
+    cli.setAgent(async (_command, args, cwd, environment, input) => {
+      invocation = { args, briefingFile: environment.PATCHPILOT_BRIEFING_FILE, ...(input === undefined ? {} : { input }) };
       const path = join(cwd, "src", "catalog.js");
       const source = await readFile(path, "utf8");
       await writeFile(path, source.replace("price <= max", "price < max"), "utf8");
       return 0;
     });
 
-    expect(await runCli(["work", "Continue the last Codex task", "--resume", "last", "--review-only", "--format", "json"], cli.io)).toBe(0);
-    expect(invocation?.args.slice(0, 6)).toEqual(["exec", "--sandbox", "workspace-write", "resume", "--last", "--all"]);
-    expect(invocation?.args.at(-1)).toContain("PATCHPILOT CHANGE CONTRACT");
+    expect(await runCli(["work", "Continue the last Codex task", "--model", "gpt-test", "--resume", "last", "--review-only", "--format", "json"], cli.io)).toBe(0);
+    expect(invocation?.args).toEqual(["exec", "--model", "gpt-test", "--sandbox", "workspace-write", "resume", "--last", "--all", "-"]);
+    expect(invocation?.args.at(-1)).toBe("-");
+    expect(invocation?.input).toContain("PATCHPILOT CHANGE CONTRACT");
     expect(invocation?.briefingFile).toContain(join(".patchpilot", "sessions"));
     expect(await readFile(join(root, "src", "catalog.js"), "utf8")).not.toContain("price < max");
     await runCli(["discard", "--format", "json"], cli.io);
@@ -173,6 +179,80 @@ describe("CLI-first lifecycle", () => {
     expect(await runCli(["discard", "--format", "json"], cli.io)).toBe(0);
     expect((await readFile(join(root, "README.md"), "utf8")).replaceAll("\r\n", "\n")).toBe("# Work in progress\n");
     expect(await git(root, "stash", "list")).toBe("");
+  });
+
+  test("adds safe root-level implementation companions when adopting a small package", async () => {
+    const root = await createFixture("cli-work-root-package");
+    fixtures.push(root);
+    const cli = harness(root);
+    await writeFile(join(root, "index.js"), "export const value = 1;\n", "utf8");
+    await writeFile(join(root, "index.d.ts"), "export const value: number;\n", "utf8");
+    await writeFile(join(root, "index.test-d.ts"), "// type test\n", "utf8");
+    await writeFile(join(root, "test.js"), "// runtime test\n", "utf8");
+    await git(root, "add", "index.js", "index.d.ts", "index.test-d.ts", "test.js");
+    await git(root, "commit", "-m", "add root package files");
+    await writeFile(join(root, "index.js"), "export const value = 2;\n", "utf8");
+
+    expect(await runCli(["work", "Finish the root package feature", "--agent", "none", "--format", "json"], cli.io)).toBe(0);
+    const result = JSON.parse(cli.stdout.at(-1)!) as { data: { contract: { allowedFiles: string[] } } };
+    expect(result.data.contract.allowedFiles).toEqual(["README.md", "index.d.ts", "index.js", "index.test-d.ts", "test.js"]);
+    await runCli(["discard", "--format", "json"], cli.io);
+  });
+
+  test("detects pnpm verification and checks Agent availability before stashing WIP", async () => {
+    const root = await createFixture("cli-work-preflight");
+    fixtures.push(root);
+    const cli = harness(root);
+    await writeFile(join(root, "package.json"), JSON.stringify({ type: "module", packageManager: "pnpm@11.0.0", scripts: { test: "ava" } }, null, 2));
+    await git(root, "add", "package.json");
+    await git(root, "commit", "-m", "declare pnpm");
+    const sourcePath = join(root, "src", "catalog.js");
+    await writeFile(sourcePath, `${await readFile(sourcePath, "utf8")}\n// wip\n`, "utf8");
+    cli.setAgentAvailable(() => false);
+
+    expect(await runCli(["work", "Finish the WIP", "--format", "json"], cli.io)).toBe(2);
+    expect(cli.stdout.at(-1)).toContain("Cannot find Agent command 'codex'");
+    expect(await git(root, "stash", "list")).toBe("");
+    expect(await readFile(sourcePath, "utf8")).toContain("// wip");
+
+    cli.setAgentAvailable(() => true);
+    expect(await runCli(["work", "Finish the WIP", "--agent", "none", "--format", "json"], cli.io)).toBe(0);
+    const result = JSON.parse(cli.stdout.at(-1)!) as { data: { contract: { verificationCommands: string[] } } };
+    expect(result.data.contract.verificationCommands).toEqual(["pnpm run test"]);
+    await runCli(["discard", "--format", "json"], cli.io);
+  });
+
+  test("runs a simple available package script directly without introducing a package manager", async () => {
+    const root = await createFixture("cli-direct-script");
+    fixtures.push(root);
+    const cli = harness(root);
+    await writeFile(join(root, "package.json"), JSON.stringify({ type: "module", scripts: { test: "git --version" } }, null, 2));
+    await git(root, "add", "package.json");
+    await git(root, "commit", "-m", "add direct script");
+
+    expect(await runCli(["work", "Prepare direct verification", "--agent", "none", "--format", "json"], cli.io)).toBe(0);
+    const result = JSON.parse(cli.stdout.at(-1)!) as { data: { contract: { verificationCommands: string[] } } };
+    expect(result.data.contract.verificationCommands).toEqual(["git --version"]);
+    await runCli(["discard", "--format", "json"], cli.io);
+  });
+
+  test("installs the bundled Skill for Codex and Claude and keeps Windows Agent arguments out of script text", async () => {
+    const root = await createFixture("cli-skill-install");
+    fixtures.push(root);
+    const installed = await installBundledSkill(root, "all");
+    expect(installed).toEqual([
+      join(root, ".agents", "skills", "patchpilot-governed-change"),
+      join(root, ".claude", "skills", "patchpilot-governed-change"),
+    ]);
+    for (const path of installed) expect(await readFile(join(path, "SKILL.md"), "utf8")).toContain("name: patchpilot-governed-change");
+
+    const specialRequirement = "finish A&B | keep $HOME unchanged";
+    const invocation = resolveInteractiveInvocation("codex", ["exec", specialRequirement], "win32");
+    expect(invocation.command).toBe("powershell.exe");
+    expect(invocation.args.join(" ")).not.toContain(specialRequirement);
+    expect(invocation.args).toContain("-File");
+    const payload = JSON.parse(Buffer.from(invocation.environment!.PATCHPILOT_WINDOWS_AGENT_INVOCATION!, "base64").toString("utf8"));
+    expect(payload).toEqual({ command: "codex", arguments: ["exec", specialRequirement] });
   });
 
   test("initializes team policy and emits a stable JSON envelope", async () => {
@@ -223,6 +303,22 @@ describe("CLI-first lifecycle", () => {
     expect(await runCli(["apply", "--format", "json"], cli.io)).toBe(2);
     expect(await readFile(join(root, "README.md"), "utf8")).toBe("# Catalog\n");
     expect(await runCli(["discard", "--format", "json"], cli.io)).toBe(0);
+  });
+
+  test("fails the Gate when an Agent changes the original repository outside quarantine", async () => {
+    const { root, cli } = await configuredFixture("cli-original-dirty-gate");
+    await createContract(root, cli);
+    await runCli(["begin", "--format", "json"], cli.io);
+    const begun = JSON.parse(cli.stdout.at(-1)!) as { data: { workspacePath: string } };
+    const governedPath = join(begun.data.workspacePath, "src", "catalog.js");
+    const governedSource = await readFile(governedPath, "utf8");
+    await writeFile(governedPath, governedSource.replace("price <= max", "price < max"), "utf8");
+    await writeFile(join(root, ".agent-cache"), "must not escape quarantine\n", "utf8");
+
+    expect(await runCli(["gate", "--no-verify", "--allow-no-verification", "--format", "json"], cli.io)).toBe(1);
+    const gate = JSON.parse(cli.stdout.at(-1)!) as { data: { passed: boolean; reasons: string[] } };
+    expect(gate.data.passed).toBe(false);
+    expect(gate.data.reasons).toContain("The original repository changed during the governed session; restore or move those changes before rerunning the Gate.");
   });
 
   test("wraps an arbitrary Agent command and applies only after a passing Gate", async () => {

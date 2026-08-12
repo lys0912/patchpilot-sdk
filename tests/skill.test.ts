@@ -15,6 +15,8 @@ describe("official PatchPilot skill", () => {
 
     expect(skill).toStartWith("---\nname: patchpilot-governed-change\n");
     expect(skill).not.toContain("TODO");
+    expect(skill).toContain("Never copy, clone, mirror, or reinitialize");
+    expect(skill).toContain("only `patchpilot apply` may promote");
     expect(metadata).toContain("$patchpilot-governed-change");
   });
 

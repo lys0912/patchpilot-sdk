@@ -36,7 +36,17 @@ export class IsolatedWorkspace {
   static async create(repository: RepositorySnapshot, dataDirectory: string, taskId: string): Promise<IsolatedWorkspace> {
     const path = resolve(dataDirectory, "worktrees", taskId);
     await mkdir(dirname(path), { recursive: true });
-    await git(repository.root, "worktree", "add", "--detach", path, repository.head);
+    const worktree = await runCommand("git", ["worktree", "add", "--detach", path, repository.head], repository.root);
+    if (worktree.exitCode !== 0) {
+      await rm(path, { recursive: true, force: true });
+      const clone = await runCommand("git", ["clone", "--quiet", "--no-hardlinks", "--no-checkout", repository.root, path], repository.root);
+      if (clone.exitCode !== 0) throw new Error(`Could not create an isolated Git workspace. Worktree failed: ${worktree.stderr.trim()} Clone fallback failed: ${clone.stderr.trim()}`);
+      const checkout = await runCommand("git", ["checkout", "--detach", repository.head], path);
+      if (checkout.exitCode !== 0) {
+        await rm(path, { recursive: true, force: true });
+        throw new Error(`Could not check out the isolated clone fallback: ${checkout.stderr.trim()}`);
+      }
+    }
     return new IsolatedWorkspace(repository.root, path, repository.head);
   }
 
@@ -156,6 +166,12 @@ export class IsolatedWorkspace {
 
   async dispose(): Promise<void> {
     if (this.#disposed) return;
+    const cloneWorkspace = await stat(join(this.path, ".git")).then((item) => item.isDirectory()).catch(() => false);
+    if (cloneWorkspace) {
+      await rm(this.path, { recursive: true, force: true });
+      this.#disposed = true;
+      return;
+    }
     const result = await runCommand("git", ["worktree", "remove", "--force", this.path], this.originalRoot);
     if (result.exitCode !== 0 && await this.exists(this.path)) throw new Error(`Failed to remove isolated worktree: ${result.stderr}`);
     this.#disposed = true;

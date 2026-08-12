@@ -51,7 +51,64 @@ export function deterministicFindings(diff: DiffSnapshot, contract: ChangeContra
       "Check for repeated fixtures or overlapping cases that can be expressed as a focused table-driven test.",
     ));
   }
+  const fixtureChurn = testFixtureChurnEvidence(diff);
+  if (fixtureChurn.length >= 3) {
+    findings.push(finding(
+      "quality.test-fixture-churn",
+      "high",
+      "Existing test fixtures were rewritten outside the focused addition",
+      fixtureChurn.slice(0, 8),
+      "Restore unrelated test literals, or explicitly review and approve why the fixture rewrite is required.",
+    ));
+  }
   return findings;
+}
+
+function testFixtureChurnEvidence(diff: DiffSnapshot): string[] {
+  const evidence: string[] = [];
+  let testFile = false;
+  const removed: string[] = [];
+  const added: string[] = [];
+  const flush = () => {
+    if (!testFile || removed.length === 0 || added.length === 0) {
+      removed.length = 0;
+      added.length = 0;
+      return;
+    }
+    const removedLiterals = removed.flatMap(stringLiterals);
+    const addedLiterals = new Set(added.flatMap(stringLiterals));
+    for (const literal of removedLiterals) {
+      if (!addedLiterals.has(literal)) evidence.push(`Removed existing test literal ${JSON.stringify(literal)} while adding different fixture data.`);
+    }
+    removed.length = 0;
+    added.length = 0;
+  };
+  for (const line of diff.patch.split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      flush();
+      const match = / b\/(.+)$/.exec(line);
+      testFile = Boolean(match && /(^|\/)(test|tests|__tests__)\/|\.(test|spec)(?:\.[^.]+)?$|(?:^|\/)test\.[^.]+$/.test(match[1]!));
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      flush();
+      continue;
+    }
+    if (line.startsWith("-") && !line.startsWith("---")) removed.push(line.slice(1));
+    if (line.startsWith("+") && !line.startsWith("+++")) added.push(line.slice(1));
+  }
+  flush();
+  return evidence;
+}
+
+function stringLiterals(line: string): string[] {
+  const values: string[] = [];
+  const pattern = /(['"])((?:\\.|(?!\1).)*)\1/g;
+  for (const match of line.matchAll(pattern)) {
+    const value = match[2]!;
+    if (value.length > 0 && !/^[A-Za-z_$][\w$.-]*$/.test(value)) values.push(value);
+  }
+  return values;
 }
 
 function dependencyChangeEvidence(diff: DiffSnapshot): string | undefined {

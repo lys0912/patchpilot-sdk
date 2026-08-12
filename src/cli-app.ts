@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { assertValidChangeContract, validateChangeContract } from "./contract.js";
 import { PatchPilot } from "./patchpilot.js";
-import { git, runInteractiveCommand, runCommand } from "./process.js";
+import { commandAvailable, git, runInteractiveCommand, runCommand } from "./process.js";
 import { recalculateReview, renderReviewMarkdown } from "./review.js";
 import { DockerVerificationSandbox } from "./sandbox.js";
 import { CliSessionStore, DEFAULT_CLI_CONFIG, loadCliConfig, type CliSessionState, type PatchPilotCliConfig } from "./cli-state.js";
@@ -16,14 +18,16 @@ export interface CliIO {
   cwd: string;
   stdout(value: string): void;
   stderr(value: string): void;
-  runAgent(command: string, args: string[], cwd: string, environment: Record<string, string>): Promise<number>;
+  runAgent(command: string, args: string[], cwd: string, environment: Record<string, string>, input?: string): Promise<number>;
+  agentAvailable?(command: string, cwd: string): boolean | Promise<boolean>;
 }
 
 export const defaultCliIO: CliIO = {
   cwd: process.cwd(),
   stdout: (value) => console.log(value),
   stderr: (value) => console.error(value),
-  runAgent: (command, args, cwd, environment) => runInteractiveCommand(command, args, cwd, { environment }),
+  runAgent: (command, args, cwd, environment, input) => runInteractiveCommand(command, args, cwd, { environment, ...(input === undefined ? {} : { input }) }),
+  agentAvailable: (command, cwd) => commandAvailable(command, cwd),
 };
 
 interface CommandResult {
@@ -33,6 +37,9 @@ interface CommandResult {
 }
 
 class CliUsageError extends Error {}
+
+const BUNDLED_SKILL_NAME = "patchpilot-governed-change";
+type SkillInstallTarget = "codex" | "claude" | "all";
 
 export async function runCli(argv: string[], io: CliIO = defaultCliIO): Promise<number> {
   const first = argv[0];
@@ -60,6 +67,7 @@ async function dispatch(command: string, values: string[], io: CliIO): Promise<C
   if (command === "version" || command === "--version" || command === "-v") return { exitCode: 0, text: "PatchPilot CLI 0.5.0" };
   if (command === "init") return initCommand(values, io);
   if (command === "work") return workCommand(values, io);
+  if (command === "skill") return skillCommand(values, io);
   if (command === "contract") return contractCommand(values, io);
   if (command === "begin") return beginCommand(values, io);
   if (command === "run") return runCommandWrapper(values, io);
@@ -89,6 +97,37 @@ async function initCommand(values: string[], io: CliIO): Promise<CommandResult> 
   return { exitCode: 0, data: { repositoryRoot: root, configPath, ignoredRuntime: ".patchpilot/" }, text: `Initialized PatchPilot CLI.\nConfig: ${configPath}\nRuntime state: ${join(root, ".patchpilot")} (Git-ignored)` };
 }
 
+async function skillCommand(values: string[], _io: CliIO): Promise<CommandResult> {
+  const action = values[0] && !values[0].startsWith("-") ? values[0] : undefined;
+  if (action !== "install") throw new CliUsageError("Use `patchpilot skill install [--target codex|claude|all] [--force]`.");
+  const parsed = parse(values.slice(1), ["--format", "--target"], ["--force", "--quiet"]);
+  const target = parsed.one("--target") ?? "all";
+  if (!(["codex", "claude", "all"] as string[]).includes(target)) throw new CliUsageError(`Unknown Skill target: ${target}. Use codex, claude, or all.`);
+  const installed = await installBundledSkill(homedir(), target as SkillInstallTarget, parsed.has("--force"));
+  return {
+    exitCode: 0,
+    data: { skill: BUNDLED_SKILL_NAME, target, installed },
+    text: [`Installed $${BUNDLED_SKILL_NAME}:`, ...installed.map((path) => `- ${path}`), "It is available to newly started Agent sessions."].join("\n"),
+  };
+}
+
+export async function installBundledSkill(home: string, target: SkillInstallTarget = "all", force = false): Promise<string[]> {
+  const source = resolve(dirname(fileURLToPath(import.meta.url)), "..", ".agents", "skills", BUNDLED_SKILL_NAME);
+  if (!existsSync(join(source, "SKILL.md"))) throw new Error(`Bundled Skill is missing from this PatchPilot installation: ${source}`);
+  const roots = target === "all"
+    ? [join(home, ".agents", "skills"), join(home, ".claude", "skills")]
+    : [target === "codex" ? join(home, ".agents", "skills") : join(home, ".claude", "skills")];
+  const destinations = roots.map((root) => join(root, BUNDLED_SKILL_NAME));
+  const existing = destinations.filter((path) => existsSync(path));
+  if (existing.length && !force) throw new CliUsageError(`Skill already exists at ${existing.join(", ")}. Pass --force to replace the installed copy.`);
+  for (const destination of destinations) {
+    if (existsSync(destination)) await rm(destination, { recursive: true, force: true });
+    await mkdir(dirname(destination), { recursive: true });
+    await cp(source, destination, { recursive: true, force: false, errorOnExist: true });
+  }
+  return destinations;
+}
+
 async function workCommand(values: string[], io: CliIO): Promise<CommandResult> {
   const delimiter = values.indexOf("--");
   const optionValues = delimiter < 0 ? values : values.slice(0, delimiter);
@@ -96,7 +135,7 @@ async function workCommand(values: string[], io: CliIO): Promise<CommandResult> 
   const positionalRequirement = optionValues[0] && !optionValues[0]!.startsWith("-") ? optionValues[0] : undefined;
   const options = positionalRequirement ? optionValues.slice(1) : optionValues;
   const parsed = parse(options,
-    ["--cwd", "--format", "--config", "--contract", "--requirement", "--agent", "--resume", "--allow", "--symbol", "--protect", "--invariant", "--verify", "--budget-files", "--budget-additions", "--budget-deletions", "--fail-on", "--sandbox-image"],
+    ["--cwd", "--format", "--config", "--contract", "--requirement", "--agent", "--model", "--resume", "--allow", "--symbol", "--protect", "--invariant", "--verify", "--budget-files", "--budget-additions", "--budget-deletions", "--fail-on", "--sandbox-image"],
     ["--quiet", "--review-only", "--no-verify", "--allow-no-verification", "--require-sandbox", "--allow-image-pull", "--require-image-digest"]);
   const root = await repositoryRoot(parsed.one("--cwd") ?? io.cwd);
   await ensureRuntimeIgnored(root);
@@ -117,7 +156,10 @@ async function workCommand(values: string[], io: CliIO): Promise<CommandResult> 
   const profile = parsed.one("--agent") ?? (customAgent.length ? "custom" : "codex");
   if (profile === "none" && parsed.one("--resume")) throw new CliUsageError("--resume requires the Codex Agent profile.");
   const briefing = agentBriefing(contract, dirtyPaths.length > 0);
-  const invocation = profile === "none" ? undefined : agentInvocation(profile, customAgent, briefing, parsed.one("--resume"));
+  const invocation = profile === "none" ? undefined : agentInvocation(profile, customAgent, briefing, parsed.one("--resume"), parsed.one("--model"));
+  if (invocation && io.agentAvailable && !(await io.agentAvailable(invocation.command, root))) {
+    throw new CliUsageError(`Cannot find Agent command '${invocation.command}'. Install it or choose another --agent profile before PatchPilot moves any in-progress work.`);
+  }
   const id = crypto.randomUUID();
   const contractPath = resolve(root, ".patchpilot", "sessions", id, "contract.json");
   await mkdir(dirname(contractPath), { recursive: true });
@@ -181,7 +223,8 @@ async function createAutomaticContract(
   parsed: ParsedArgs,
 ): Promise<ChangeContract> {
   const explicitAllowed = parsed.all("--allow");
-  const allowedFiles = explicitAllowed.length ? explicitAllowed : inferAllowedFiles(dirtyPaths.length ? dirtyPaths : trackedFiles, dirtyPaths.length > 0);
+  const inferredPaths = dirtyPaths.length ? adoptionScopePaths(dirtyPaths, trackedFiles) : trackedFiles;
+  const allowedFiles = explicitAllowed.length ? explicitAllowed : inferAllowedFiles(inferredPaths, dirtyPaths.length > 0);
   if (!allowedFiles.length) throw new CliUsageError("PatchPilot could not infer a safe code scope. Add one or more --allow PATH_OR_GLOB options.");
   const requestedVerification = parsed.all("--verify");
   const detected = requestedVerification.length
@@ -211,24 +254,59 @@ function inferAllowedFiles(paths: string[], includeRootFiles: boolean): string[]
   const conventional = new Set(["src", "test", "tests", "app", "apps", "lib", "cmd", "internal", "pkg", "packages", "docs"]);
   const scopes = new Set<string>();
   const normalized = paths.map(normalizeRepositoryPath).filter((path) => path && !path.startsWith("."));
+  const rootFiles: string[] = [];
   for (const path of normalized) {
     const parts = path.split("/");
     if (parts.length === 1) {
-      if (includeRootFiles) scopes.add(path);
+      if (isSafeRootProjectFile(path)) rootFiles.push(path);
+      if (includeRootFiles && isSafeRootProjectFile(path)) scopes.add(path);
       continue;
     }
     const top = parts[0]!;
     if (top === "packages" || top === "apps") scopes.add(parts.length > 2 ? `${top}/${parts[1]}/**` : `${top}/**`);
     else if (conventional.has(top)) scopes.add(`${top}/**`);
   }
+  if (!scopes.size) for (const path of rootFiles) scopes.add(path);
   if (!scopes.size) {
     for (const path of normalized) {
+      if (!path.includes("/")) continue;
       const top = path.split("/")[0]!;
       if (top && !["node_modules", "vendor", "dist", "build", "coverage"].includes(top)) scopes.add(`${top}/**`);
       if (scopes.size >= 8) break;
     }
   }
   return [...scopes].sort();
+}
+
+function adoptionScopePaths(dirtyPaths: string[], trackedFiles: string[]): string[] {
+  const selected = new Set(dirtyPaths.map(normalizeRepositoryPath));
+  const dirtyTop = new Set([...selected].filter((path) => path.includes("/")).map((path) => path.split("/")[0]!));
+  const companionRoots = new Set<string>();
+  const sourceRoots = ["src", "lib", "app", "cmd", "internal", "pkg"];
+  const testRoots = ["test", "tests"];
+  if (sourceRoots.some((root) => dirtyTop.has(root))) for (const root of [...testRoots, "docs"]) companionRoots.add(root);
+  if (testRoots.some((root) => dirtyTop.has(root))) for (const root of sourceRoots) companionRoots.add(root);
+
+  for (const path of trackedFiles.map(normalizeRepositoryPath)) {
+    const top = path.split("/")[0]!;
+    if (path.includes("/") && companionRoots.has(top)) selected.add(path);
+  }
+
+  const rootCodeInProgress = [...selected].some((path) => !path.includes("/") && isRootCodeFile(path));
+  if (rootCodeInProgress) {
+    for (const path of trackedFiles.map(normalizeRepositoryPath)) {
+      if (!path.includes("/") && isSafeRootProjectFile(path)) selected.add(path);
+    }
+  }
+  return [...selected];
+}
+
+function isRootCodeFile(path: string): boolean {
+  return /\.(?:[cm]?[jt]sx?|py|rb|php|go|rs|java|kt|kts|swift|cs)$/i.test(path);
+}
+
+function isSafeRootProjectFile(path: string): boolean {
+  return isRootCodeFile(path) || /^(?:readme(?:\.[^.]+)?|changelog(?:\.[^.]+)?|contributing(?:\.[^.]+)?)$/i.test(path);
 }
 
 function normalizeRepositoryPath(path: string): string {
@@ -302,6 +380,7 @@ function agentBriefing(contract: ChangeContract, adopted: boolean): string {
     adopted ? "The workspace already contains the user's in-progress changes. Preserve and continue them." : "The workspace starts from the user's clean repository baseline.",
     "Implement the requirement completely, but stay inside the contract below.",
     "Do not edit protected or out-of-scope paths. Do not broaden the contract or run PatchPilot yourself.",
+    "Preserve unrelated lines and existing test fixtures byte-for-byte; do not normalize encoding, reformat, or replace sample data unless the requirement needs it.",
     "If the contract is insufficient, stop and explain the missing scope instead of editing outside it.",
     "Keep the patch focused, run useful checks when practical, and finish with a concise summary.",
     "",
@@ -312,21 +391,23 @@ function agentBriefing(contract: ChangeContract, adopted: boolean): string {
   ].join("\n");
 }
 
-function agentInvocation(profile: string, customAgent: string[], briefing: string, resume?: string): { command: string; args: string[] } {
+function agentInvocation(profile: string, customAgent: string[], briefing: string, resume?: string, model?: string): { command: string; args: string[]; input?: string } {
   if (profile === "custom") {
     if (!customAgent.length) throw new CliUsageError("Custom Agent mode requires a command after `--`.");
+    if (model) throw new CliUsageError("--model is supported only by named Agent profiles; pass custom Agent model flags after `--`.");
     return { command: customAgent[0]!, args: customAgent.slice(1) };
   }
   if (resume && profile !== "codex") throw new CliUsageError("--resume is currently supported only by the Codex profile.");
   if (profile === "codex") {
+    const options = ["exec", ...(model ? ["--model", model] : []), "--sandbox", "workspace-write"];
     if (resume) {
       const selector = resume === "last" ? ["--last", "--all"] : [resume];
-      return { command: "codex", args: ["exec", "--sandbox", "workspace-write", "resume", ...selector, briefing] };
+      return { command: "codex", args: [...options, "resume", ...selector, "-"], input: briefing };
     }
-    return { command: "codex", args: ["exec", "--sandbox", "workspace-write", briefing] };
+    return { command: "codex", args: [...options, "-"], input: briefing };
   }
-  if (profile === "claude") return { command: "claude", args: ["-p", briefing] };
-  if (profile === "aider") return { command: "aider", args: ["--message", briefing] };
+  if (profile === "claude") return { command: "claude", args: ["-p", ...(model ? ["--model", model] : []), briefing] };
+  if (profile === "aider") return { command: "aider", args: [...(model ? ["--model", model] : []), "--message", briefing] };
   throw new CliUsageError(`Unknown Agent profile: ${profile}. Use codex, claude, aider, none, or a custom command after \`--\`.`);
 }
 
@@ -335,7 +416,7 @@ async function executeWorkAgent(
   state: CliSessionState,
   parsed: ParsedArgs,
   io: CliIO,
-  invocation: { command: string; args: string[] },
+  invocation: { command: string; args: string[]; input?: string },
   autoApply: boolean,
   briefing: string,
 ): Promise<CommandResult> {
@@ -349,7 +430,7 @@ async function executeWorkAgent(
       PATCHPILOT_WORKSPACE: state.workspacePath,
       PATCHPILOT_BRIEFING: briefing,
       ...(state.briefingPath ? { PATCHPILOT_BRIEFING_FILE: state.briefingPath } : {}),
-    });
+    }, invocation.input);
   } catch (error) {
     state.phase = "agent-failed";
     state.agent = { command: [invocation.command, ...invocation.args], exitCode: -1, startedAt, completedAt: new Date().toISOString(), isolation: "git-worktree-host-process" };
@@ -608,6 +689,8 @@ async function gateActiveSession(root: string, state: CliSessionState, parsed: P
   const result = await new PatchPilot().inspect({ cwd: state.workspacePath, requirement: state.requirement, contract: state.contract, verification: verificationCurrent ? state.verification : [] });
   applyRuleApprovals(result, state);
   const reasons = gateReasons(result, threshold, state.contract.verificationCommands, verificationCurrent ? state.verification : [], config.gate.requireVerification && !parsed.has("--allow-no-verification"));
+  const originalStatus = await git(root, "status", "--porcelain");
+  if (originalStatus) reasons.push("The original repository changed during the governed session; restore or move those changes before rerunning the Gate.");
   if (state.agent && state.agent.exitCode !== 0) reasons.push(`Wrapped Agent exited with ${state.agent.exitCode}; its patch remains quarantined.`);
   if (before.patch !== snapshot.patch && currentHash !== hash) reasons.push("Verification changed the governed patch; inspect and rerun the Gate.");
   state.gate = { passed: reasons.length === 0, threshold, patchHash: hash, reviewedAt: new Date().toISOString(), result, reasons };
@@ -809,9 +892,21 @@ async function repositoryRoot(cwd: string): Promise<string> {
 async function detectVerificationCommands(root: string): Promise<string[]> {
   try {
     const packageJson = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { scripts?: Record<string, string>; packageManager?: string };
-    const bun = packageJson.packageManager?.startsWith("bun") || existsSync(join(root, "bun.lock")) || existsSync(join(root, "bun.lockb"));
-    const runner = bun ? "bun run" : "npm run";
-    return ["test", "typecheck", "lint", "build"].filter((name) => packageJson.scripts?.[name]).map((name) => `${runner} ${name}`);
+    const declared = packageJson.packageManager?.split("@")[0];
+    const manager = declared === "bun" || declared === "pnpm" || declared === "yarn" || declared === "npm"
+      ? declared
+      : existsSync(join(root, "bun.lock")) || existsSync(join(root, "bun.lockb")) ? "bun"
+        : existsSync(join(root, "pnpm-lock.yaml")) ? "pnpm"
+          : existsSync(join(root, "yarn.lock")) ? "yarn"
+            : existsSync(join(root, "package-lock.json")) || existsSync(join(root, "npm-shrinkwrap.json")) ? "npm"
+              : ["npm", "pnpm", "bun", "yarn"].find((candidate) => commandAvailable(candidate, root)) ?? "npm";
+    const runner = manager === "yarn" ? "yarn" : `${manager} run`;
+    return ["test", "typecheck", "lint", "build"].filter((name) => packageJson.scripts?.[name]).map((name) => {
+      const script = packageJson.scripts![name]!;
+      const executable = /^\s*([^\s"']+)/.exec(script)?.[1];
+      const direct = executable && !/[;&|><`$\r\n]/.test(script) && commandAvailable(executable, root);
+      return direct ? script.trim() : `${runner} ${name}`;
+    });
   } catch { return []; }
 }
 
@@ -857,9 +952,10 @@ function usage(): string {
   return `PatchPilot CLI-first code-change governance
 
 Usage:
-  patchpilot work "REQUIREMENT" [--agent codex|claude|aider] [--review-only]
+  patchpilot work "REQUIREMENT" [--agent codex|claude|aider] [--model NAME] [--review-only]
                   [--allow GLOB] [--verify COMMAND] [--resume ID|last]
   patchpilot work "REQUIREMENT" -- <custom-agent> [args...]
+  patchpilot skill install [--target codex|claude|all] [--force]
   patchpilot init [--force]
   patchpilot contract create --requirement TEXT --allow GLOB [--allow GLOB ...]
                              [--symbol NAME] [--protect GLOB] [--invariant TEXT]
@@ -886,6 +982,7 @@ Common options:
 
 Lifecycle:
   Simple:   patchpilot work "what you want changed"
+  Skill:    patchpilot skill install
   contract -> begin/run -> verify -> gate -> apply|discard
 
 Exit codes:
