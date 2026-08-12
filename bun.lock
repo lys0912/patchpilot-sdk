@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@patchpilot/sdk",
+      "name": "patchpilot-sdk",
       "dependencies": {
         "arktype": "2.2.3",
         "typescript": "5.9.3",
