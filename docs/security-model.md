@@ -1,6 +1,20 @@
 # Security model
 
-PatchPilot combines change-governance controls with an optional system boundary for repository verification. It does not claim that an in-process coding agent or arbitrary host extension is a complete malware sandbox.
+PatchPilot combines an agent-independent CLI change lifecycle, SDK governance controls, and an optional system boundary for repository verification. It does not claim that a wrapped or in-process coding agent is a complete malware sandbox.
+
+## Enforced by the CLI lifecycle
+
+- Every session starts from a clean original repository and uses a detached Git worktree.
+- The wrapped Agent receives the worktree path and task contract through explicit environment variables.
+- A non-zero Agent exit quarantines its patch and prevents application.
+- Contract scope, protected paths, symbols, and budgets are checked against the actual diff.
+- Verification evidence is bound to the patch SHA-256; later changes make it stale.
+- Gate decisions and owner-approved non-blocker exceptions are persisted with timestamped append-only events.
+- Blocker findings cannot be approved through the CLI.
+- Apply checks the current patch hash and applies the exact reviewed patch, then checks the original HEAD and cleanliness again.
+- Stateless CI requires an explicit contract and exposes stable machine-readable output and exit codes.
+
+The CLI wrapper uses direct executable-and-argument process invocation rather than a shell. Its detached worktree is repository-state isolation, not host-process isolation: the Agent still has the invoking user's filesystem, network, credential, and process permissions. Put the entire Agent invocation in an operating-system or container sandbox when that threat model matters.
 
 ## Enforced by the controlled-write OMP adapter
 
@@ -36,6 +50,7 @@ The approved POSIX OCI image must provide `/bin/sh` and `cp`. PatchPilot resolve
 - The selected model provider and adapter implementation.
 - Team `writeGuards`, `inspectors`, and custom tool implementations, which execute as host code.
 - The approval authority and any code that calls `apply()`.
+- The wrapped Agent for everything it can access outside the governed worktree unless the host separately sandboxes that process.
 
 Custom tools should mutate only through the supplied governed context. An in-process JavaScript extension can deliberately import filesystem or network APIs, so untrusted extensions require a separate process or container boundary.
 
@@ -48,11 +63,12 @@ Custom tools should mutate only through the supplied governed context. An in-pro
 - Protect model credentials and redact sensitive event data before persistence.
 - Archive or replicate local JSON/JSONL audit storage when remote durability is required.
 - Implement authorization around approvals, finding dismissals, and `apply()`.
+- Make `patchpilot ci` a required merge check; local hooks and voluntary Skill instructions remain bypassable.
 - Add read isolation when agents must not see every tracked file.
 
 ## Explicit non-goals
 
-- Full isolation of the in-process agent, model SDK, or arbitrary host extensions.
+- Full host isolation of a CLI-wrapped or in-process agent, model SDK, or arbitrary host extensions.
 - Protection from a malicious Docker daemon, kernel exploit, or compromised approved image.
 - Secret scanning, data-loss prevention, or supply-chain attestation by default.
 - Multi-tenant isolation or remote policy storage.

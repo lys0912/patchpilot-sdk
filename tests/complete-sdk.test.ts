@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { PatchPilot } from "../src/index.js";
 import type { AdapterSessionInput, AgentAdapter, AgentSession, AgentTool } from "../src/types.js";
@@ -135,6 +135,24 @@ describe("complete PatchPilot SDK surface", () => {
     await git(root, "add", "src/catalog.js");
     const staged = await pilot.inspect({ cwd: root, requirement: "Rename max", staged: true });
     expect(staged.diff.files.map((file) => file.path)).toEqual(["src/catalog.js"]);
+  });
+
+  test("does not follow an untracked symlink outside the repository", async () => {
+    const root = await fixture("symlink-inspect");
+    const outside = join(dirname(root), `${basename(root)}-outside-secret.txt`);
+    dataDirectories.push(outside);
+    await writeFile(outside, "must-not-enter-the-patch\n", "utf8");
+    try {
+      await symlink(outside, join(root, "src", "outside-link.txt"), "file");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EPERM") return;
+      throw error;
+    }
+
+    const result = await new PatchPilot({ dataDirectory: taskData(root) }).inspect({ cwd: root, requirement: "Inspect the link" });
+    expect(result.diff.files.map((file) => file.path)).toContain("src/outside-link.txt");
+    expect(result.diff.patch).toContain(outside);
+    expect(result.diff.patch).not.toContain("must-not-enter-the-patch");
   });
 });
 

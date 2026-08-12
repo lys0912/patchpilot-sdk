@@ -139,13 +139,14 @@ export class IsolatedWorkspace {
     return this.snapshot();
   }
 
-  async apply(): Promise<DiffSnapshot> {
+  async apply(expectedPatch?: string): Promise<DiffSnapshot> {
     const currentHead = await git(this.originalRoot, "rev-parse", "HEAD");
     if (currentHead !== this.head) throw new Error("The repository HEAD changed while the task was running; refusing to apply a stale patch.");
     const dirty = await git(this.originalRoot, "status", "--porcelain");
     if (dirty) throw new Error("The original working tree is no longer clean; refusing to overwrite local work.");
     const snapshot = await this.snapshot();
     if (!snapshot.patch) throw new Error("There is no patch to apply.");
+    if (expectedPatch !== undefined && snapshot.patch !== expectedPatch) throw new Error("The governed patch changed after review; refusing to apply unreviewed content.");
     const checked = await runCommandWithInput("git", ["apply", "--check", "--whitespace=nowarn", "-"], this.originalRoot, snapshot.patch);
     if (checked.exitCode !== 0) throw new Error(`Patch no longer applies cleanly: ${checked.stderr}`);
     const applied = await runCommandWithInput("git", ["apply", "--whitespace=nowarn", "-"], this.originalRoot, snapshot.patch);

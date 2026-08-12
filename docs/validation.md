@@ -1,6 +1,6 @@
 # Validation
 
-The SDK has three validation layers.
+PatchPilot has deterministic CLI/SDK tests, black-box CLI validation, an optional real-model SDK test, package validation, and environment-specific Docker validation.
 
 ## Unit and integration suite
 
@@ -31,10 +31,23 @@ The SDK has three validation layers.
 - AST metrics and rich CR report fields;
 - disproportionate test-expansion detection;
 - passing verification evidence and CR narrative generation.
+- contract validation for path traversal, catch-all scopes, pre-filled approvals, invalid budgets, and shell operators;
+- CLI initialization, contract creation, session persistence, arbitrary Agent wrapping, and durable audit events;
+- non-zero Agent quarantine, scope/budget blocking, blocker-approval refusal, and audited non-blocker exceptions;
+- patch-hash binding for verification and Gate evidence;
+- exact reviewed-patch application and stale-patch rejection;
+- stateless CI's explicit-contract requirement and stable JSON/exit-code behavior;
+- symlink-safe working-tree inspection that does not follow an untracked link outside the repository.
 
 ## Build checks
 
-`bun run check` runs strict TypeScript, the complete test suite, and declaration/JavaScript compilation.
+`bun run check` runs strict TypeScript, the complete test suite, declaration/JavaScript compilation, and the real CLI black-box fixture.
+
+## Real CLI end to end
+
+`bun run e2e:cli` builds the published entry point and invokes `dist/cli.js` as an external process. It creates a clean temporary repository and exercises `init`, contract creation and validation, a wrapped external process, verification, Gate, exact-patch apply, and historical status. It checks the JSON protocol, process exit codes, original-repository result, durable terminal session, and unexpected changes before removing the fixture.
+
+This test is deterministic and does not require an Agent account or network access.
 
 ## Real OMP end to end
 
@@ -66,4 +79,4 @@ The quality analyzer also identifies when test growth is disproportionate to the
 
 The repository Skill at `.agents/skills/patchpilot-governed-change` is scaffolded and validated with the official Codex `skill-creator` workflow. Its deterministic contract validator is tested with both a valid narrow contract and an invalid contract containing a catch-all scope, pre-filled approvals, invalid budgets, missing invariants, and shell operators. The invalid case must exit with status 2.
 
-The local development machine used for this release does not have Docker or WSL installed, so the Docker command construction and fail-closed behavior are covered with an injected runner rather than a live daemon. A release runner with Docker should additionally execute `patchpilot sandbox-check` and a real containerized fixture before publication.
+The local development machine used for this release does not have Docker or WSL installed, so Docker command construction and fail-closed behavior are covered with an injected runner rather than a live daemon. A Docker-equipped release runner must additionally execute `patchpilot sandbox-check` and a real containerized fixture before claiming live-container validation.
